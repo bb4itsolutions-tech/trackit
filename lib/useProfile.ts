@@ -56,7 +56,19 @@ export function useProfile() {
         setProfile(null);
         setError(`No profile row found for user ${session.user.id}. Ask an Admin to add your row in the profiles table.`);
       } else {
-        setProfile(data as Profile);
+        setProfile((prev) => {
+          const next = data as Profile;
+          if (
+            prev &&
+            prev.id === next.id &&
+            prev.name === next.name &&
+            prev.role === next.role &&
+            prev.team === next.team
+          ) {
+            return prev;
+          }
+          return next;
+        });
         setError('');
       }
       setLoading(false);
@@ -64,7 +76,10 @@ export function useProfile() {
 
     load();
 
-    const { data: listener } = supabase.auth.onAuthStateChange(() => load());
+    const { data: listener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'TOKEN_REFRESHED') return;
+      load();
+    });
     return () => { mounted = false; listener.subscription.unsubscribe(); };
   }, []);
 

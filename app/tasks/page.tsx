@@ -41,18 +41,20 @@ export default function TasksPage() {
   const activeWeekEndKey = useMemo(() => toLocalISO(addDays(activeWeekStart, 6)), [activeWeekStart]);
   const prevWeekKey = useMemo(() => toLocalISO(addDays(activeWeekStart, -7)), [activeWeekStart]);
 
+  const profileId = profile?.id ?? null;
+
   const loadData = useCallback(async () => {
-    if (!profile) return;
-    setLoading(true);
+    if (!profileId) return;
+    setLoading((prev) => (tasks.length === 0 && leaves.length === 0 ? true : prev));
     const [{ data: tData }, { data: lData }] = await Promise.all([
-      supabase.from('tasks').select('*').eq('owner_id', profile.id).order('task_date', { ascending: false }),
-      supabase.from('leaves').select('*').eq('user_id', profile.id).order('leave_date', { ascending: false }),
+      supabase.from('tasks').select('*').eq('owner_id', profileId).order('task_date', { ascending: false }),
+      supabase.from('leaves').select('*').eq('user_id', profileId).order('leave_date', { ascending: false }),
     ]);
 
     let loadedTasks = (tData ?? []) as Task[];
     const loadedLeaves = (lData ?? []) as LeaveRow[];
 
-    const carryKey = `${profile.id}:${activeWeekKey}`;
+    const carryKey = `${profileId}:${activeWeekKey}`;
     const hasActiveWeekTasks = loadedTasks.some(
       (t) => t.task_date >= activeWeekKey && t.task_date <= activeWeekEndKey
     );
@@ -89,7 +91,7 @@ export default function TasksPage() {
           .filter((t) => t.status !== 'Completed')
           .flatMap((t) =>
             weekDates.map((d) => ({
-              owner_id: profile.id,
+              owner_id: profileId,
               reviewer: t.reviewer,
               account_id: t.account_id,
               workstream_id: t.workstream_id,
@@ -118,7 +120,7 @@ export default function TasksPage() {
     setTasks(loadedTasks);
     setLeaves(loadedLeaves);
     setLoading(false);
-  }, [profile, activeWeekKey, activeWeekEndKey]);
+  }, [profileId, activeWeekKey, activeWeekEndKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!profileLoading && !hasSession) router.push('/login');
@@ -136,7 +138,7 @@ export default function TasksPage() {
     loadRefData();
   }, []);
 
-  useEffect(() => { if (profile) loadData(); }, [profile, loadData]);
+  useEffect(() => { if (profileId) loadData(); }, [profileId, loadData]);
 
   const weekGroups = useMemo<WeekGroup[]>(() => {
     const map = new Map<string, WeekGroup>();
@@ -261,25 +263,30 @@ export default function TasksPage() {
       ) : (
         weekGroups.map((group) => {
           const isLocked = group.weekKey < prevWeekKey;
+          const distinctTaskCount = new Set(
+            group.tasks.map((t) => `${t.deliverable_id ?? ''}::${t.deliverable_title}`)
+          ).size;
+          const overHours = group.totalHours > 40;
           return (
           <div key={group.weekKey} className="card">
-            <div className="toolbar" style={{ marginBottom: 12 }}>
-              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-                <h2 style={{ margin: 0 }}>{group.header}</h2>
-                {group.weekKey === activeWeekKey && (
-                  <span className="badge amber">Active Week</span>
-                )}
-                {isLocked && (
-                  <span className="badge gray">Locked</span>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <span className="badge green">{group.tasks.length} tasks</span>
-                {group.leaves.length > 0 && (
-                  <span className="badge gray">{group.leaves.length} leave</span>
-                )}
-                <span className="muted">{group.totalHours}h total</span>
-              </div>
+            <div className="toolbar" style={{ marginBottom: 12, justifyContent: 'flex-start', gap: 10, flexWrap: 'wrap' }}>
+              <h2 style={{ margin: 0 }}>{group.header}</h2>
+              {group.weekKey === activeWeekKey && (
+                <span className="badge amber">Active Week</span>
+              )}
+              {isLocked && (
+                <span className="badge gray">Locked</span>
+              )}
+              <span className="badge green">{distinctTaskCount} {distinctTaskCount === 1 ? 'task' : 'tasks'}</span>
+              {group.leaves.length > 0 && (
+                <span className="badge gray">{group.leaves.length} leave</span>
+              )}
+              <span
+                className={overHours ? 'badge amber' : 'muted'}
+                title={overHours ? 'Exceeds 40h weekly capacity' : undefined}
+              >
+                {group.totalHours}h total{overHours ? ' (>40h)' : ''}
+              </span>
             </div>
             <TaskList
               tasks={group.tasks}

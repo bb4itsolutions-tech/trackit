@@ -52,13 +52,26 @@ export default function TaskList({
     ...leaves.map((l): WeekRow => ({ kind: 'leave', date: l.leave_date, data: l })),
   ].sort((a, b) => a.date.localeCompare(b.date));
 
+  // Group consecutive rows by date so Date renders as one merged cell (rowSpan) like Excel
+  const dateGroups: { date: string; dayHours: number; items: WeekRow[] }[] = [];
+  for (const row of rows) {
+    const last = dateGroups[dateGroups.length - 1];
+    const hrs = Number(row.data.hours || 0);
+    if (last && last.date === row.date) {
+      last.items.push(row);
+      last.dayHours += hrs;
+    } else {
+      dateGroups.push({ date: row.date, dayHours: hrs, items: [row] });
+    }
+  }
+
   return (
     <div className="table-wrap">
       <table>
         <thead>
           <tr>
-            {showOwnerColumn && <th>Owner</th>}
             <th>Date</th>
+            {showOwnerColumn && <th>Owner</th>}
             <th>Deliverable ID</th>
             <th>Deliverable</th>
             <th>Hours</th>
@@ -71,77 +84,100 @@ export default function TaskList({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => {
-            if (row.kind === 'leave') {
-              const l = row.data;
-              const editable = !locked && (canEditAll || l.user_id === currentUserId);
-              return (
-                <tr key={`leave-${l.id}`}>
-                  {showOwnerColumn && <td>{ownerNames?.[l.user_id] ?? '—'}</td>}
-                  <td style={{ whiteSpace: 'nowrap' }}>{l.leave_date}</td>
-                  <td>Leave</td>
-                  <td>
-                    <div style={{ fontWeight: 600 }}>Leave ({l.leave_type})</div>
-                    <div className="muted">Approval: {l.status}</div>
+          {dateGroups.map((group) =>
+            group.items.map((row, idx) => {
+              const dateCell =
+                idx === 0 ? (
+                  <td
+                    rowSpan={group.items.length}
+                    style={{
+                      whiteSpace: 'nowrap',
+                      verticalAlign: 'middle',
+                      fontWeight: 600,
+                      background: 'var(--paper)',
+                      borderRight: '1px solid var(--line)',
+                    }}
+                  >
+                    <div>{group.date}</div>
+                    {group.dayHours > 8 && (
+                      <div style={{ color: 'var(--amber)', fontSize: 11, fontWeight: 600, marginTop: 2 }}>
+                        {group.dayHours}h (&gt;8h)
+                      </div>
+                    )}
                   </td>
-                  <td>{l.hours}</td>
-                  <td>—</td>
-                  <td><span className="badge gray">Leave</span></td>
-                  <td>—</td>
-                  <td>—</td>
-                  <td>—</td>
+                ) : null;
+
+              if (row.kind === 'leave') {
+                const l = row.data;
+                const editable = !locked && (canEditAll || l.user_id === currentUserId);
+                return (
+                  <tr key={`leave-${l.id}`}>
+                    {dateCell}
+                    {showOwnerColumn && <td>{ownerNames?.[l.user_id] ?? '—'}</td>}
+                    <td>Leave</td>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>Leave ({l.leave_type})</div>
+                      <div className="muted">Approval: {l.status}</div>
+                    </td>
+                    <td>{l.hours}</td>
+                    <td>—</td>
+                    <td><span className="badge gray">Leave</span></td>
+                    <td>—</td>
+                    <td>—</td>
+                    <td>—</td>
+                    <td>
+                      {editable && (
+                        <div className="row-actions">
+                          <button className="ghost danger" onClick={() => handleDeleteLeave(l.id)}>Delete</button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              }
+
+              const t = row.data;
+              const editable = !locked && (canEditAll || t.owner_id === currentUserId);
+              const prevPct = prevWeekPctByTaskId?.get(t.id);
+              const notIncreased =
+                prevPct !== undefined && t.status !== 'Completed' && t.percent_complete <= prevPct;
+              return (
+                <tr key={`task-${t.id}`}>
+                  {dateCell}
+                  {showOwnerColumn && <td>{ownerNames?.[t.owner_id] ?? '—'}</td>}
+                  <td>{t.deliverable_id || '—'}</td>
+                  <td style={{ minWidth: 220 }}>
+                    <div style={{ fontWeight: 600 }}>{t.deliverable_title}</div>
+                    {t.deliverable_detail && <div className="muted">{t.deliverable_detail}</div>}
+                  </td>
+                  <td>{t.hours}</td>
+                  <td>{t.reviewer || '—'}</td>
+                  <td>{statusBadge(t.status)}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{t.planned_start_date || '—'}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{t.actual_end_date || '—'}</td>
+                  <td style={{ minWidth: 120 }}>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${t.percent_complete}%` }} />
+                    </div>
+                    <span className="muted">{t.percent_complete}%</span>
+                    {notIncreased && (
+                      <div style={{ color: 'var(--amber)', fontSize: 11, fontWeight: 600, marginTop: 2 }}>
+                        ⚠ Not increased (last week: {prevPct}%)
+                      </div>
+                    )}
+                  </td>
                   <td>
                     {editable && (
                       <div className="row-actions">
-                        <button className="ghost danger" onClick={() => handleDeleteLeave(l.id)}>Delete</button>
+                        <button className="ghost" onClick={() => onEdit(t)}>Edit</button>
+                        <button className="ghost danger" onClick={() => handleDeleteTask(t.id)}>Delete</button>
                       </div>
                     )}
                   </td>
                 </tr>
               );
-            }
-
-            const t = row.data;
-            const editable = !locked && (canEditAll || t.owner_id === currentUserId);
-            const prevPct = prevWeekPctByTaskId?.get(t.id);
-            const notIncreased =
-              prevPct !== undefined && t.status !== 'Completed' && t.percent_complete <= prevPct;
-            return (
-              <tr key={`task-${t.id}`}>
-                {showOwnerColumn && <td>{ownerNames?.[t.owner_id] ?? '—'}</td>}
-                <td style={{ whiteSpace: 'nowrap' }}>{t.task_date}</td>
-                <td>{t.deliverable_id || '—'}</td>
-                <td style={{ minWidth: 220 }}>
-                  <div style={{ fontWeight: 600 }}>{t.deliverable_title}</div>
-                  {t.deliverable_detail && <div className="muted">{t.deliverable_detail}</div>}
-                </td>
-                <td>{t.hours}</td>
-                <td>{t.reviewer || '—'}</td>
-                <td>{statusBadge(t.status)}</td>
-                <td style={{ whiteSpace: 'nowrap' }}>{t.planned_start_date || '—'}</td>
-                <td style={{ whiteSpace: 'nowrap' }}>{t.actual_end_date || '—'}</td>
-                <td style={{ minWidth: 120 }}>
-                  <div className="progress-track">
-                    <div className="progress-fill" style={{ width: `${t.percent_complete}%` }} />
-                  </div>
-                  <span className="muted">{t.percent_complete}%</span>
-                  {notIncreased && (
-                    <div style={{ color: 'var(--red)', fontSize: 11, fontWeight: 600, marginTop: 2 }}>
-                      ⚠ Not increased (last week: {prevPct}%)
-                    </div>
-                  )}
-                </td>
-                <td>
-                  {editable && (
-                    <div className="row-actions">
-                      <button className="ghost" onClick={() => onEdit(t)}>Edit</button>
-                      <button className="ghost danger" onClick={() => handleDeleteTask(t.id)}>Delete</button>
-                    </div>
-                  )}
-                </td>
-              </tr>
-            );
-          })}
+            })
+          )}
         </tbody>
       </table>
     </div>

@@ -36,7 +36,7 @@ function createEmptyForm(defaults?: { accountId?: string; workstreamId?: string;
     task_date: getDefaultReportingDate(),
     planned_start_date: '',
     actual_end_date: '',
-    hours: 8,
+    hours: '8',
     status: 'InProgress' as Task['status'],
     percent_complete: 0,
     reviewer: defaults?.reviewer ?? '',
@@ -75,7 +75,7 @@ function taskToForm(task?: Task | null, defaults?: { accountId?: string; workstr
     task_date: task.task_date,
     planned_start_date: task.planned_start_date ?? '',
     actual_end_date: task.actual_end_date ?? '',
-    hours: task.hours,
+    hours: String(task.hours ?? 0),
     status: task.status,
     percent_complete: task.percent_complete,
     reviewer: task.reviewer ?? '',
@@ -167,6 +167,13 @@ export default function TaskForm({
     const finalActualEnd =
       finalStatus === 'Completed' ? form.actual_end_date || form.task_date : null;
 
+    const parsedHours = Number(form.hours);
+    if (Number.isNaN(parsedHours) || parsedHours < 0 || parsedHours > 24) {
+      setSaving(false);
+      setError('Please enter valid hours between 0 and 24.');
+      return;
+    }
+
     const payload = {
       owner_id: editingTask ? editingTask.owner_id : ownerId,
       account_id: form.account_id || null,
@@ -178,7 +185,7 @@ export default function TaskForm({
       task_date: form.task_date,
       planned_start_date: form.planned_start_date || null,
       actual_end_date: finalActualEnd,
-      hours: form.hours,
+      hours: parsedHours,
       status: finalStatus,
       percent_complete: finalPct,
       reviewer: form.reviewer || null,
@@ -524,7 +531,17 @@ export default function TaskForm({
       <div className="grid-2">
         <div className="field">
           <label>Hours</label>
-          <input type="number" step="0.5" min="0" max="24" value={form.hours} onChange={(e) => update('hours', Number(e.target.value))} required />
+          <input
+            type="text"
+            inputMode="decimal"
+            value={form.hours}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (/^\d*(\.\d*)?$/.test(v)) update('hours', v);
+            }}
+            placeholder="e.g. 8 or 2.5"
+            required
+          />
         </div>
         <div className="field">
           <label>Reviewer</label>
