@@ -1,50 +1,84 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { getDefaultReportingDate } from '@/lib/date';
+import { formatPptHeadline } from '@/lib/pptFormat';
 import { AccountRow, Task, Workstream } from '@/lib/types';
+
+const LEAVE_TYPES = ['Planned', 'Sick', 'Half day', 'Holiday', 'Unplanned', 'Other'];
 
 interface Props {
   ownerId: string;
+  isLeadOrAdmin?: boolean;
   accounts: AccountRow[];
   workstreams: Workstream[];
   editingTask?: Task | null;
+  inModal?: boolean;
   onSaved: () => void;
   onCancel?: () => void;
 }
 
-const EMPTY = {
-  account_id: '',
-  workstream_id: '',
-  deliverable_id: '',
-  deliverable_title: '',
-  deliverable_detail: '',
-  task_date: new Date().toISOString().slice(0, 10),
-  hours: 8,
-  status: 'InProgress' as const,
-  percent_complete: 0,
-  reviewer: '',
-};
+function createEmptyForm() {
+  return {
+    account_id: '',
+    workstream_id: '',
+    deliverable_id: '',
+    deliverable_title: '',
+    deliverable_detail: '',
+    ppt_title: '',
+    task_date: getDefaultReportingDate(),
+    planned_start_date: '',
+    actual_end_date: '',
+    hours: 8,
+    status: 'InProgress' as Task['status'],
+    percent_complete: 0,
+    reviewer: '',
+  };
+}
 
-export default function TaskForm({ ownerId, accounts, workstreams, editingTask, onSaved, onCancel }: Props) {
-  const [form, setForm] = useState(
-    editingTask
-      ? {
-          account_id: editingTask.account_id ?? '',
-          workstream_id: editingTask.workstream_id ?? '',
-          deliverable_id: editingTask.deliverable_id ?? '',
-          deliverable_title: editingTask.deliverable_title,
-          deliverable_detail: editingTask.deliverable_detail ?? '',
-          task_date: editingTask.task_date,
-          hours: editingTask.hours,
-          status: editingTask.status,
-          percent_complete: editingTask.percent_complete,
-          reviewer: editingTask.reviewer ?? '',
-        }
-      : EMPTY
-  );
+function createEmptyLeave() {
+  return {
+    leave_date: getDefaultReportingDate(),
+    hours: 8,
+    leave_type: 'Planned',
+  };
+}
+
+function taskToForm(task?: Task | null) {
+  if (!task) return createEmptyForm();
+  return {
+    account_id: task.account_id ?? '',
+    workstream_id: task.workstream_id ?? '',
+    deliverable_id: task.deliverable_id ?? '',
+    deliverable_title: task.deliverable_title,
+    deliverable_detail: task.deliverable_detail ?? '',
+    ppt_title: task.ppt_title ?? '',
+    task_date: task.task_date,
+    planned_start_date: task.planned_start_date ?? '',
+    actual_end_date: task.actual_end_date ?? '',
+    hours: task.hours,
+    status: task.status,
+    percent_complete: task.percent_complete,
+    reviewer: task.reviewer ?? '',
+  };
+}
+
+export default function TaskForm({
+  ownerId, isLeadOrAdmin, accounts, workstreams, editingTask, inModal, onSaved, onCancel,
+}: Props) {
+  const [entryMode, setEntryMode] = useState<'task' | 'leave'>('task');
+  const [form, setForm] = useState(() => taskToForm(editingTask));
+  const [leaveForm, setLeaveForm] = useState(() => createEmptyLeave());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    setForm(taskToForm(editingTask));
+    setLeaveForm(createEmptyLeave());
+    if (editingTask) setEntryMode('task');
+    setError('');
+  }, [editingTask]);
 
   function update<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -55,14 +89,35 @@ export default function TaskForm({ ownerId, accounts, workstreams, editingTask, 
     setSaving(true);
     setError('');
 
+    if (!editingTask && entryMode === 'leave') {
+      const { error: leaveErr } = await supabase.from('leaves').insert({
+        user_id: ownerId,
+        leave_date: leaveForm.leave_date,
+        hours: leaveForm.hours,
+        leave_type: leaveForm.leave_type,
+        status: isLeadOrAdmin ? 'Approved' : 'Requested',
+      });
+      setSaving(false);
+      if (leaveErr) { setError(leaveErr.message); return; }
+      setLeaveForm(createEmptyLeave());
+      onSaved();
+      return;
+    }
+
     const payload = {
-      owner_id: ownerId,
+      owner_id: editingTask ? editingTask.owner_id : ownerId,
       account_id: form.account_id || null,
       workstream_id: form.workstream_id || null,
       deliverable_id: form.deliverable_id || null,
       deliverable_title: form.deliverable_title,
       deliverable_detail: form.deliverable_detail || null,
+      ppt_title: form.ppt_title || null,
       task_date: form.task_date,
+      planned_start_date: form.planned_start_date || null,
+      actual_end_date:
+        form.status === 'Completed'
+          ? form.actual_end_date || form.task_date
+          : form.actual_end_date || null,
       hours: form.hours,
       status: form.status,
       percent_complete: form.status === 'Completed' ? 100 : form.percent_complete,
@@ -75,21 +130,107 @@ export default function TaskForm({ ownerId, accounts, workstreams, editingTask, 
 
     setSaving(false);
     if (error) { setError(error.message); return; }
-    setForm(EMPTY);
+    setForm(createEmptyForm());
     onSaved();
   }
 
   return (
-    <form onSubmit={handleSubmit} className="card">
-      <h3 style={{ marginBottom: 14 }}>{editingTask ? 'Edit task' : 'Log a task'}</h3>
+    <form onSubmit={handleSubmit} className={inModal ? undefined : 'card'}>
+      <div className="toolbar" style={{ marginBottom: 14 }}>
+        <h3 style={{ margin: 0 }}>{editingTask ? 'Edit task' : entryMode === 'leave' ? 'Log leave' : 'Log a task'}</h3>
+        {!editingTask && (
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className={entryMode === 'task' ? 'primary' : 'ghost'}
+              onClick={() => { setEntryMode('task'); setError(''); }}
+            >
+              Log Task
+            </button>
+            <button
+              type="button"
+              className={entryMode === 'leave' ? 'primary' : 'ghost'}
+              onClick={() => { setEntryMode('leave'); setError(''); }}
+            >
+              Log Leave
+            </button>
+          </div>
+        )}
+      </div>
+
+      {!editingTask && entryMode === 'leave' ? (
+        <>
+          <div className="grid-3">
+            <div className="field">
+              <label>Leave Date</label>
+              <input
+                type="date"
+                value={leaveForm.leave_date}
+                onChange={(e) => setLeaveForm((f) => ({ ...f, leave_date: e.target.value }))}
+                required
+              />
+            </div>
+            <div className="field">
+              <label>Hours</label>
+              <input
+                type="number"
+                step="0.5"
+                min="1"
+                max="8"
+                value={leaveForm.hours}
+                onChange={(e) => setLeaveForm((f) => ({ ...f, hours: Number(e.target.value) }))}
+                required
+              />
+            </div>
+            <div className="field">
+              <label>Leave Type</label>
+              <select
+                value={leaveForm.leave_type}
+                onChange={(e) => setLeaveForm((f) => ({ ...f, leave_type: e.target.value }))}
+              >
+                {LEAVE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+          </div>
+
+          {error && <p style={{ color: 'var(--red)', fontSize: 12.5, marginBottom: 10 }}>{error}</p>}
+
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button className="primary" type="submit" disabled={saving}>
+              {saving ? 'Saving…' : 'Save leave'}
+            </button>
+            {onCancel && (
+              <button type="button" className="ghost" onClick={onCancel}>Cancel</button>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
 
       <div className="field">
-        <label>What did you work on?</label>
+        <label>What did you work on? (Daily Status Tracker title)</label>
         <input
           value={form.deliverable_title}
           onChange={(e) => update('deliverable_title', e.target.value)}
-          placeholder="e.g. Enhancing cut framework to support geometry products"
+          placeholder="e.g. Apply ingestion UI attribute edits to the DB and the MDIO header"
           required
+        />
+      </div>
+
+      <div className="field">
+        <label>
+          PPT Wording (optional — auto-formatted as:{' '}
+          <span style={{ fontWeight: 400 }}>
+            {form.deliverable_title
+              ? formatPptHeadline(form.deliverable_title, form.status, form.ppt_title)
+              : 'present-progressive when In Progress, past-tense when Completed'}
+          </span>
+          )
+        </label>
+        <input
+          value={form.ppt_title}
+          onChange={(e) => update('ppt_title', e.target.value)}
+          placeholder="Leave blank to auto-format from the task title"
         />
       </div>
 
@@ -133,12 +274,23 @@ export default function TaskForm({ ownerId, accounts, workstreams, editingTask, 
           <input type="date" value={form.task_date} onChange={(e) => update('task_date', e.target.value)} required />
         </div>
         <div className="field">
+          <label>Planned Start Date</label>
+          <input type="date" value={form.planned_start_date} onChange={(e) => update('planned_start_date', e.target.value)} />
+        </div>
+        <div className="field">
+          <label>Actual End Date</label>
+          <input type="date" value={form.actual_end_date} onChange={(e) => update('actual_end_date', e.target.value)} />
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="field">
           <label>Hours</label>
           <input type="number" step="0.5" min="0" max="24" value={form.hours} onChange={(e) => update('hours', Number(e.target.value))} required />
         </div>
         <div className="field">
           <label>Reviewer</label>
-          <input value={form.reviewer} onChange={(e) => update('reviewer', e.target.value)} placeholder="e.g. Kevin Dragoset" />
+          <input value={form.reviewer} onChange={(e) => update('reviewer', e.target.value)} placeholder="e.g. Amit P" />
         </div>
       </div>
 
@@ -168,10 +320,12 @@ export default function TaskForm({ ownerId, accounts, workstreams, editingTask, 
         <button className="primary" type="submit" disabled={saving}>
           {saving ? 'Saving…' : editingTask ? 'Save changes' : 'Add task'}
         </button>
-        {editingTask && onCancel && (
+        {(editingTask || inModal) && onCancel && (
           <button type="button" className="ghost" onClick={onCancel}>Cancel</button>
         )}
       </div>
+        </>
+      )}
     </form>
   );
 }

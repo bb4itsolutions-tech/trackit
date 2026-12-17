@@ -128,3 +128,25 @@ tr:last-child td { border-bottom: none; }
 .muted { color: var(--ink-soft); font-size: 12.5px; }
 .row-actions { display: flex; gap: 8px; }
 .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.table-wrap { overflow-x: auto; }
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 33, 61, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 50;
+}
+.modal-panel {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  width: 100%;
+  max-width: 720px;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 20px 50px rgba(20, 33, 61, 0.22);
+}
