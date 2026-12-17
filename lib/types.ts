@@ -28,6 +28,7 @@ export interface Task {
   deliverable_id: string | null;
   deliverable_title: string;
   deliverable_detail: string | null;
+  ppt_title?: string | null;
   task_date: string;
   week_label: string | null;
   hours: number;
@@ -44,4 +45,22 @@ export interface LeaveRow {
   hours: number;
   leave_type: string;
   status: 'Requested' | 'Approved';
+}
+
+export interface WeeklyManualMetrics {
+  id?: string;
+  week_label: string;
+  overall_status: 'Green' | 'Amber' | 'Red';
+  client_deliverables: number;
+  client_errors: number;
+  internal_errors: number;
+  escalations: number;
+  client_moms: number;
+  client_moms_missed: number;
+  onsite_moms: number;
+  onsite_moms_missed: number;
+  client_meetings: number;
+  onsite_offshore_meetings: number;
+  offshore_challenges: string;
+  additional_comments: string;
 }

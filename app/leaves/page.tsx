@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
+import { toLocalISO } from '@/lib/date';
 import { useProfile } from '@/lib/useProfile';
 import { LeaveRow } from '@/lib/types';
 
@@ -10,15 +11,16 @@ const LEAVE_TYPES = ['Sick', 'Planned', 'Half day', 'Holiday', 'Unplanned', 'Oth
 
 export default function LeavesPage() {
   const router = useRouter();
-  const { profile, loading: profileLoading } = useProfile();
+  const { profile, loading: profileLoading, hasSession, error: profileError } = useProfile();
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
   const [ownerNames, setOwnerNames] = useState<Record<string, string>>({});
   const [form, setForm] = useState({
-    leave_date: new Date().toISOString().slice(0, 10),
+    leave_date: toLocalISO(new Date()),
     hours: 8,
     leave_type: 'Planned',
   });
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   const isLeadOrAdmin = profile?.role === 'Admin' || profile?.role === 'Lead';
 
@@ -33,8 +35,8 @@ export default function LeavesPage() {
   }, [profile, isLeadOrAdmin]);
 
   useEffect(() => {
-    if (!profileLoading && !profile) router.push('/login');
-  }, [profile, profileLoading, router]);
+    if (!profileLoading && !hasSession) router.push('/login');
+  }, [hasSession, profileLoading, router]);
 
   useEffect(() => {
     async function loadNames() {
@@ -46,33 +48,48 @@ export default function LeavesPage() {
     loadNames();
   }, []);
 
-  useEffect(() => { loadLeaves(); }, [loadLeaves]);
+  useEffect(() => { if (profile) loadLeaves(); }, [profile, loadLeaves]);
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
     if (!profile) return;
-    await supabase.from('leaves').insert({
+    setError('');
+    const { error: err } = await supabase.from('leaves').insert({
       user_id: profile.id,
       leave_date: form.leave_date,
       hours: form.hours,
       leave_type: form.leave_type,
       status: isLeadOrAdmin ? 'Approved' : 'Requested',
     });
+    if (err) { setError(err.message); return; }
     loadLeaves();
   }
 
   async function handleApprove(id: string) {
     if (!profile) return;
-    await supabase.from('leaves').update({ status: 'Approved', approved_by: profile.id }).eq('id', id);
+    setError('');
+    const { error: err } = await supabase.from('leaves').update({ status: 'Approved', approved_by: profile.id }).eq('id', id);
+    if (err) { setError(err.message); return; }
     loadLeaves();
   }
 
   async function handleDelete(id: string) {
-    await supabase.from('leaves').delete().eq('id', id);
+    setError('');
+    const { error: err } = await supabase.from('leaves').delete().eq('id', id);
+    if (err) { setError(err.message); return; }
     loadLeaves();
   }
 
-  if (profileLoading || !profile) return <p className="muted">Loading…</p>;
+  if (profileLoading) return <p className="muted">Loading…</p>;
+  if (!hasSession) return null;
+  if (!profile) {
+    return (
+      <div className="card">
+        <h2 style={{ marginBottom: 8 }}>Profile setup required</h2>
+        <p style={{ color: 'var(--red)' }}>{profileError || 'Unable to load your profile.'}</p>
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -96,6 +113,7 @@ export default function LeavesPage() {
             </select>
           </div>
         </div>
+        {error && <p style={{ color: 'var(--red)', fontSize: 12.5, marginBottom: 10 }}>{error}</p>}
         <button className="primary" type="submit">
           {isLeadOrAdmin ? 'Add (auto-approved)' : 'Request leave'}
         </button>

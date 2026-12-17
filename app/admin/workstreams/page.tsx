@@ -8,10 +8,11 @@ import { Workstream } from '@/lib/types';
 
 export default function WorkstreamsAdminPage() {
   const router = useRouter();
-  const { profile, loading: profileLoading } = useProfile();
+  const { profile, loading: profileLoading, hasSession, error: profileError } = useProfile();
   const [workstreams, setWorkstreams] = useState<Workstream[]>([]);
   const [newName, setNewName] = useState('');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -22,33 +23,48 @@ export default function WorkstreamsAdminPage() {
 
   useEffect(() => {
     if (!profileLoading) {
-      if (!profile) { router.push('/login'); return; }
-      if (profile.role !== 'Admin' && profile.role !== 'Lead') { router.push('/dashboard'); return; }
+      if (!hasSession) { router.push('/login'); return; }
+      if (profile && profile.role !== 'Admin' && profile.role !== 'Lead') { router.push('/dashboard'); return; }
     }
-  }, [profile, profileLoading, router]);
+  }, [profile, profileLoading, hasSession, router]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (profile) load(); }, [profile, load]);
 
   async function toggle(w: Workstream) {
-    await supabase.from('workstreams').update({ show_in_ppt: !w.show_in_ppt }).eq('id', w.id);
+    setError('');
+    const { error: err } = await supabase.from('workstreams').update({ show_in_ppt: !w.show_in_ppt }).eq('id', w.id);
+    if (err) { setError(err.message); return; }
     load();
   }
 
   async function addWorkstream(e: React.FormEvent) {
     e.preventDefault();
     if (!newName.trim()) return;
-    await supabase.from('workstreams').insert({ name: newName.trim(), show_in_ppt: true });
+    setError('');
+    const { error: err } = await supabase.from('workstreams').insert({ name: newName.trim(), show_in_ppt: true });
+    if (err) { setError(err.message); return; }
     setNewName('');
     load();
   }
 
   async function remove(id: string) {
     if (!confirm('Delete this workstream? Tasks tagged with it will keep the tag as "unknown" in the UI.')) return;
-    await supabase.from('workstreams').delete().eq('id', id);
+    setError('');
+    const { error: err } = await supabase.from('workstreams').delete().eq('id', id);
+    if (err) { setError(err.message); return; }
     load();
   }
 
-  if (profileLoading || !profile) return <p className="muted">Loading…</p>;
+  if (profileLoading) return <p className="muted">Loading…</p>;
+  if (!hasSession) return null;
+  if (!profile) {
+    return (
+      <div className="card">
+        <h2 style={{ marginBottom: 8 }}>Profile setup required</h2>
+        <p style={{ color: 'var(--red)' }}>{profileError || 'Unable to load your profile.'}</p>
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -65,6 +81,8 @@ export default function WorkstreamsAdminPage() {
         </div>
         <button className="primary" type="submit">Add</button>
       </form>
+
+      {error && <p style={{ color: 'var(--red)', fontSize: 12.5, marginBottom: 12 }}>{error}</p>}
 
       <div className="card">
         {loading ? <p className="muted">Loading…</p> : (

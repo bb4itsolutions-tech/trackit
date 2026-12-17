@@ -3,8 +3,17 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
+import { toLocalISO } from '@/lib/date';
 import { useProfile } from '@/lib/useProfile';
-import { Task, Workstream } from '@/lib/types';
+import { AccountRow, LeaveRow, Task, WeeklyManualMetrics, Workstream } from '@/lib/types';
+import { formatPptHeadline } from '@/lib/pptFormat';
+import WeeklyMetricsCard, { emptyMetrics } from '@/components/WeeklyMetricsCard';
+import {
+  exportDailyStatusTracker,
+  exportLeaveTracker,
+  exportWeeklyHealthTracker,
+  exportWeeklyUpdatePpt,
+} from '@/lib/exports';
 
 function startOfWeek(d: Date) {
   const date = new Date(d);
@@ -14,66 +23,200 @@ function startOfWeek(d: Date) {
   date.setHours(0, 0, 0, 0);
   return date;
 }
-function toISO(d: Date) { return d.toISOString().slice(0, 10); }
+
+function addDays(d: Date, days: number) {
+  const next = new Date(d);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+function formatWeekLabel(weekStart: Date): string {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const dd = String(weekStart.getDate()).padStart(2, '0');
+  const mon = months[weekStart.getMonth()];
+  const yyyy = weekStart.getFullYear();
+  return `Week of ${dd} ${mon} ${yyyy}`;
+}
 
 export default function DashboardPage() {
   const router = useRouter();
-  const { profile, loading: profileLoading } = useProfile();
+  const { profile, loading: profileLoading, hasSession, error: profileError } = useProfile();
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date()));
+  const [autoSelectedWeek, setAutoSelectedWeek] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [leaves, setLeaves] = useState<LeaveRow[]>([]);
   const [workstreams, setWorkstreams] = useState<Workstream[]>([]);
+  const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [profiles, setProfiles] = useState<{ id: string; name: string }[]>([]);
+  const [metrics, setMetrics] = useState<WeeklyManualMetrics>(() => emptyMetrics(formatWeekLabel(startOfWeek(new Date()))));
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [exportError, setExportError] = useState('');
 
-  const weekEnd = useMemo(() => {
-    const d = new Date(weekStart); d.setDate(d.getDate() + 4); return d; // Mon-Fri
-  }, [weekStart]);
+  const weekEnd = useMemo(() => addDays(weekStart, 4), [weekStart]);
+  const weekLabel = useMemo(() => formatWeekLabel(weekStart), [weekStart]);
+  const isLeadOrAdmin = profile?.role === 'Admin' || profile?.role === 'Lead';
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [{ data: t }, { data: ws }, { data: ppl }] = await Promise.all([
-      supabase.from('tasks').select('*').gte('task_date', toISO(weekStart)).lte('task_date', toISO(weekEnd)),
+    const [{ data: t }, { data: lv }, { data: ws }, { data: acc }, { data: ppl }, { data: m }, { data: latestM }] = await Promise.all([
+      supabase.from('tasks').select('*').gte('task_date', toLocalISO(weekStart)).lte('task_date', toLocalISO(weekEnd)),
+      supabase.from('leaves').select('*').gte('leave_date', toLocalISO(weekStart)).lte('leave_date', toLocalISO(weekEnd)),
       supabase.from('workstreams').select('*'),
+      supabase.from('accounts').select('*'),
       supabase.from('profiles').select('id, name'),
+      supabase.from('weekly_manual_metrics').select('*').eq('week_label', weekLabel).maybeSingle(),
+      supabase.from('weekly_manual_metrics').select('*').order('updated_at', { ascending: false }).limit(1).maybeSingle(),
     ]);
-    setTasks((t ?? []) as Task[]);
+
+    const weekTasks = (t ?? []) as Task[];
+    if (weekTasks.length === 0 && !autoSelectedWeek) {
+      setAutoSelectedWeek(true);
+      const { data: latestTask } = await supabase
+        .from('tasks')
+        .select('task_date')
+        .order('task_date', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (latestTask?.task_date) {
+        const [y, mo, d] = latestTask.task_date.split('-').map(Number);
+        const latestWeekStart = startOfWeek(new Date(y, mo - 1, d));
+        if (toLocalISO(latestWeekStart) !== toLocalISO(weekStart)) {
+          setWeekStart(latestWeekStart);
+          return;
+        }
+      }
+    }
+
+    setTasks(weekTasks);
+    setLeaves((lv ?? []) as LeaveRow[]);
     setWorkstreams((ws ?? []) as Workstream[]);
+    setAccounts((acc ?? []) as AccountRow[]);
     setProfiles((ppl ?? []) as any);
+    if (m) {
+      setMetrics(m as WeeklyManualMetrics);
+    } else if (latestM) {
+      const prev = latestM as WeeklyManualMetrics;
+      setMetrics({ ...prev, id: undefined, week_label: weekLabel });
+    } else {
+      setMetrics(emptyMetrics(weekLabel));
+    }
     setLoading(false);
-  }, [weekStart, weekEnd]);
+  }, [weekStart, weekEnd, weekLabel, autoSelectedWeek]);
 
   useEffect(() => {
-    if (!profileLoading && !profile) router.push('/login');
-  }, [profile, profileLoading, router]);
+    if (!profileLoading && !hasSession) router.push('/login');
+  }, [hasSession, profileLoading, router]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (profile) load(); }, [profile, load]);
 
-  if (profileLoading || !profile) return <p className="muted">Loading…</p>;
+  async function runExport(kind: 'daily' | 'health' | 'ppt' | 'leave') {
+    setExporting(kind);
+    setExportError('');
+    try {
+      const ctx = {
+        weekStartISO: toLocalISO(weekStart),
+        weekEndISO: toLocalISO(weekEnd),
+        weekLabel,
+        tasks,
+        leaves,
+        profiles,
+        workstreams,
+        accounts,
+        metrics,
+      };
+      if (kind === 'daily') await exportDailyStatusTracker(ctx);
+      if (kind === 'health') await exportWeeklyHealthTracker(ctx);
+      if (kind === 'ppt') await exportWeeklyUpdatePpt(ctx);
+      if (kind === 'leave') await exportLeaveTracker(ctx);
+    } catch (err: any) {
+      setExportError(err?.message || 'Export failed');
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  if (profileLoading) return <p className="muted">Loading…</p>;
+  if (!hasSession) return null;
+  if (!profile) {
+    return (
+      <div className="card">
+        <h2 style={{ marginBottom: 8 }}>Profile setup required</h2>
+        <p style={{ color: 'var(--red)' }}>{profileError || 'Unable to load your profile.'}</p>
+      </div>
+    );
+  }
 
   // ---- Weekly Health Tracker style rollup: hours + utilization per resource ----
   const hoursByOwner: Record<string, number> = {};
   tasks.forEach((t) => { hoursByOwner[t.owner_id] = (hoursByOwner[t.owner_id] ?? 0) + Number(t.hours); });
 
-  // ---- PPT-style rollup: tasks grouped by workstream, only where show_in_ppt = true ----
+  // ---- PPT-style rollup: tasks grouped by workstream (deduplicated by deliverable), only where show_in_ppt = true ----
   const pptWorkstreams = workstreams.filter((w) => w.show_in_ppt);
-  const grouped = pptWorkstreams.map((w) => ({
-    workstream: w,
-    inProgress: tasks.filter((t) => t.workstream_id === w.id && t.status !== 'Completed'),
-    completed: tasks.filter((t) => t.workstream_id === w.id && t.status === 'Completed'),
-  })).filter((g) => g.inProgress.length + g.completed.length > 0);
+  const grouped = pptWorkstreams.map((w) => {
+    const wsTasks = tasks.filter((t) => t.workstream_id === w.id);
+    const byDeliverable = new Map<string, Task>();
+    for (const t of wsTasks) {
+      const key = (t.deliverable_id || t.deliverable_title).trim();
+      const existing = byDeliverable.get(key);
+      if (
+        !existing ||
+        t.status === 'Completed' ||
+        (existing.status !== 'Completed' && t.task_date >= existing.task_date)
+      ) {
+        byDeliverable.set(key, t);
+      }
+    }
+    const unique = Array.from(byDeliverable.values());
+    return {
+      workstream: w,
+      inProgress: unique.filter((t) => t.status !== 'Completed'),
+      completed: unique.filter((t) => t.status === 'Completed'),
+    };
+  }).filter((g) => g.inProgress.length + g.completed.length > 0);
 
   const totalHours = Object.values(hoursByOwner).reduce((a, b) => a + b, 0);
   const avgUtilization = profiles.length ? (totalHours / profiles.length / 40) * 100 : 0;
+  const profileNames: Record<string, string> = {};
+  profiles.forEach((p) => { profileNames[p.id] = p.name; });
+  const wsNames: Record<string, string> = {};
+  workstreams.forEach((w) => { wsNames[w.id] = w.name; });
 
   return (
     <div>
       <div className="toolbar">
         <h1>Weekly Dashboard</h1>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <button className="ghost" onClick={() => setWeekStart(new Date(weekStart.getTime() - 7 * 86400000))}>← Prev week</button>
-          <span className="muted">{toISO(weekStart)} – {toISO(weekEnd)}</span>
-          <button className="ghost" onClick={() => setWeekStart(new Date(weekStart.getTime() + 7 * 86400000))}>Next week →</button>
+          <button className="ghost" onClick={() => { setAutoSelectedWeek(true); setWeekStart(addDays(weekStart, -7)); }}>← Prev week</button>
+          <span className="muted">{toLocalISO(weekStart)} – {toLocalISO(weekEnd)}</span>
+          <button className="ghost" onClick={() => { setAutoSelectedWeek(true); setWeekStart(addDays(weekStart, 7)); }}>Next week →</button>
         </div>
+      </div>
+
+      <div className="card">
+        <div className="toolbar" style={{ marginBottom: exportError ? 10 : 0 }}>
+          <div>
+            <h2 style={{ marginBottom: 2 }}>Live Exports</h2>
+            <p className="muted" style={{ margin: 0 }}>
+              Generated directly from logged tasks &amp; weekly metrics for {toLocalISO(weekStart)} – {toLocalISO(weekEnd)}.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button className="primary" disabled={loading || exporting !== null} onClick={() => runExport('daily')}>
+              {exporting === 'daily' ? 'Generating…' : 'Daily Status (.xlsx)'}
+            </button>
+            <button className="primary" disabled={loading || exporting !== null} onClick={() => runExport('health')}>
+              {exporting === 'health' ? 'Generating…' : 'Health Tracker (.xlsx)'}
+            </button>
+            <button className="primary" disabled={loading || exporting !== null} onClick={() => runExport('ppt')}>
+              {exporting === 'ppt' ? 'Generating…' : 'Weekly PPT (.pptx)'}
+            </button>
+            <button className="primary" disabled={loading || exporting !== null} onClick={() => runExport('leave')}>
+              {exporting === 'leave' ? 'Generating…' : 'Leave Tracker (.xlsx)'}
+            </button>
+          </div>
+        </div>
+        {exportError && <p style={{ color: 'var(--red)', fontSize: 12.5, margin: 0 }}>{exportError}</p>}
       </div>
 
       <div className="grid-3">
@@ -118,6 +261,39 @@ export default function DashboardPage() {
         )}
       </div>
 
+      <WeeklyMetricsCard
+        weekLabel={weekLabel}
+        userId={profile.id}
+        canEdit={isLeadOrAdmin}
+        metrics={metrics}
+        onSaved={setMetrics}
+      />
+
+      <div className="card">
+        <h2 style={{ marginBottom: 12 }}>Daily Status preview <span className="muted">({tasks.length} entries this week)</span></h2>
+        {loading ? <p className="muted">Loading…</p> : tasks.length === 0 ? (
+          <p className="muted">No tasks logged for this week yet.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr><th>Date</th><th>Resource</th><th>Workstream</th><th>Deliverable</th><th>Hours</th><th>Status</th></tr>
+            </thead>
+            <tbody>
+              {tasks.map((t) => (
+                <tr key={t.id}>
+                  <td>{t.task_date}</td>
+                  <td>{profileNames[t.owner_id] ?? '—'}</td>
+                  <td>{(t.workstream_id && wsNames[t.workstream_id]) || '—'}</td>
+                  <td>{t.deliverable_title}</td>
+                  <td>{t.hours}</td>
+                  <td>{t.status === 'InProgress' ? `In Progress (${t.percent_complete}%)` : t.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
       <div className="card">
         <h2 style={{ marginBottom: 4 }}>PPT preview <span className="muted">by workstream</span></h2>
         <p className="muted" style={{ marginBottom: 14 }}>
@@ -133,7 +309,7 @@ export default function DashboardPage() {
                 <div className="muted" style={{ fontWeight: 600, margin: '6px 0 2px' }}>In Progress</div>
                 <ul style={{ margin: 0, paddingLeft: 18 }}>
                   {g.inProgress.map((t) => (
-                    <li key={t.id}>{t.deliverable_title} — {t.percent_complete}%</li>
+                    <li key={t.id}>{formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} — {t.percent_complete}%</li>
                   ))}
                 </ul>
               </>
@@ -142,7 +318,9 @@ export default function DashboardPage() {
               <>
                 <div className="muted" style={{ fontWeight: 600, margin: '6px 0 2px' }}>Completed</div>
                 <ul style={{ margin: 0, paddingLeft: 18 }}>
-                  {g.completed.map((t) => <li key={t.id}>{t.deliverable_title}</li>)}
+                  {g.completed.map((t) => (
+                    <li key={t.id}>{formatPptHeadline(t.deliverable_title, 'Completed', t.ppt_title)}</li>
+                  ))}
                 </ul>
               </>
             )}

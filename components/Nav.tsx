@@ -1,12 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useProfile } from '@/lib/useProfile';
 import { supabase } from '@/lib/supabaseClient';
 
 export default function Nav() {
   const pathname = usePathname();
+  const router = useRouter();
   const { profile } = useProfile();
 
   if (pathname === '/login') return null;
@@ -35,7 +36,15 @@ export default function Nav() {
         <div className="role-pill">
           {profile.name} · {profile.role}
           <div style={{ marginTop: 8 }}>
-            <button className="ghost" onClick={() => supabase.auth.signOut()}>Sign out</button>
+            <button
+              className="ghost"
+              onClick={async () => {
+                await supabase.auth.signOut();
+                router.push('/login');
+              }}
+            >
+              Sign out
+            </button>
           </div>
         </div>
       )}

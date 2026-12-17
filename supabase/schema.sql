@@ -46,6 +46,7 @@ create table if not exists tasks (
   deliverable_id text,
   deliverable_title text not null,
   deliverable_detail text,
+  ppt_title text,
   task_date date not null,
   week_label text,                       -- e.g. "Week 1" (auto-derived on insert, see trigger below)
   hours numeric(4,1) not null default 0,
@@ -123,44 +124,68 @@ alter table leaves enable row level security;
 alter table weekly_manual_metrics enable row level security;
 
 -- Helper: is the current user an Admin or Lead?
+-- SECURITY DEFINER avoids RLS infinite recursion when policies on `profiles` call this function.
 create or replace function is_admin_or_lead()
 returns boolean as $$
   select exists (
-    select 1 from profiles
+    select 1 from public.profiles
     where id = auth.uid() and role in ('Admin', 'Lead')
   );
-$$ language sql stable;
+$$ language sql stable security definer set search_path = public;
+
+create or replace function current_user_role()
+returns text as $$
+  select role from public.profiles where id = auth.uid();
+$$ language sql stable security definer set search_path = public;
 
 -- profiles: everyone can read all profiles (needed for dropdowns/leaderboards);
--- only Admin can insert/update/delete other people's rows; anyone can update their own name.
+-- only Admin/Lead can insert/update/delete other people's rows; users can update their own row without changing their role.
+drop policy if exists "profiles are viewable by all authenticated users" on profiles;
 create policy "profiles are viewable by all authenticated users"
   on profiles for select using (auth.role() = 'authenticated');
+drop policy if exists "users can update their own profile" on profiles;
 create policy "users can update their own profile"
-  on profiles for update using (auth.uid() = id);
+  on profiles for update
+  using (auth.uid() = id)
+  with check (
+    auth.uid() = id
+    and role = current_user_role()
+  );
+drop policy if exists "admins can manage all profiles" on profiles;
 create policy "admins can manage all profiles"
   on profiles for all using (is_admin_or_lead());
 
 -- accounts / workstreams: readable by everyone logged in; only Admin/Lead can edit
+drop policy if exists "reference data readable" on accounts;
 create policy "reference data readable" on accounts for select using (auth.role() = 'authenticated');
+drop policy if exists "reference data editable by admin/lead" on accounts;
 create policy "reference data editable by admin/lead" on accounts for all using (is_admin_or_lead());
 
+drop policy if exists "workstreams readable" on workstreams;
 create policy "workstreams readable" on workstreams for select using (auth.role() = 'authenticated');
+drop policy if exists "workstreams editable by admin/lead" on workstreams;
 create policy "workstreams editable by admin/lead" on workstreams for all using (is_admin_or_lead());
 
 -- tasks: everyone can read all tasks (needed for team dashboards/PPT);
 -- Resources can only insert/update/delete their OWN tasks;
 -- Admin/Lead can edit anyone's.
+drop policy if exists "tasks readable by all" on tasks;
 create policy "tasks readable by all" on tasks for select using (auth.role() = 'authenticated');
+drop policy if exists "owners manage their own tasks" on tasks;
 create policy "owners manage their own tasks" on tasks for all
   using (auth.uid() = owner_id or is_admin_or_lead())
   with check (auth.uid() = owner_id or is_admin_or_lead());
 
 -- leaves: same pattern as tasks
+drop policy if exists "leaves readable by all" on leaves;
 create policy "leaves readable by all" on leaves for select using (auth.role() = 'authenticated');
+drop policy if exists "owners manage their own leaves" on leaves;
 create policy "owners manage their own leaves" on leaves for all
   using (auth.uid() = user_id or is_admin_or_lead())
   with check (auth.uid() = user_id or is_admin_or_lead());
 
 -- weekly_manual_metrics: readable by all, editable only by Admin/Lead
+drop policy if exists "weekly metrics readable" on weekly_manual_metrics;
 create policy "weekly metrics readable" on weekly_manual_metrics for select using (auth.role() = 'authenticated');
+drop policy if exists "weekly metrics editable by admin/lead" on weekly_manual_metrics;
 create policy "weekly metrics editable by admin/lead" on weekly_manual_metrics for all using (is_admin_or_lead());
