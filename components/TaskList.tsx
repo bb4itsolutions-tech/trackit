@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { LeaveRow, Task } from '@/lib/types';
 
@@ -12,8 +13,71 @@ interface Props {
   currentUserId: string;
   onEdit: (task: Task) => void;
   onChanged: () => void;
+  onHoursUpdated?: (id: string, kind: 'task' | 'leave', hours: number) => void;
   showOwnerColumn?: boolean;
   ownerNames?: Record<string, string>;
+}
+
+function InlineHoursInput({
+  value,
+  editable,
+  onSave,
+}: {
+  value: number;
+  editable: boolean;
+  onSave: (nextHours: number) => Promise<void>;
+}) {
+  const [text, setText] = useState(String(value));
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setText(String(value));
+  }, [value]);
+
+  if (!editable) return <>{value}</>;
+
+  async function commit() {
+    const trimmed = text.trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || Number.isNaN(parsed) || parsed < 0 || parsed > 24) {
+      setText(String(value));
+      return;
+    }
+    if (parsed === Number(value)) return;
+    setSaving(true);
+    await onSave(parsed);
+    setSaving(false);
+  }
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      value={text}
+      disabled={saving}
+      onChange={(e) => {
+        const v = e.target.value;
+        if (/^\d*(\.\d*)?$/.test(v)) setText(v);
+      }}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setText(String(value));
+          e.currentTarget.blur();
+        }
+      }}
+      aria-label="Hours"
+      style={{
+        width: 56,
+        padding: '4px 6px',
+        fontSize: 13,
+        textAlign: 'center',
+        opacity: saving ? 0.6 : 1,
+      }}
+    />
+  );
 }
 
 type WeekRow =
@@ -27,8 +91,18 @@ function statusBadge(status: Task['status']) {
 }
 
 export default function TaskList({
-  tasks, leaves = [], prevWeekPctByTaskId, locked = false, canEditAll, currentUserId, onEdit, onChanged, showOwnerColumn, ownerNames,
+  tasks, leaves = [], prevWeekPctByTaskId, locked = false, canEditAll, currentUserId, onEdit, onChanged, onHoursUpdated, showOwnerColumn, ownerNames,
 }: Props) {
+  async function handleSaveHours(id: string, kind: 'task' | 'leave', hours: number) {
+    const table = kind === 'task' ? 'tasks' : 'leaves';
+    const { error } = await supabase.from(table).update({ hours }).eq('id', id);
+    if (error) { alert(error.message); return; }
+    if (onHoursUpdated) {
+      onHoursUpdated(id, kind, hours);
+    } else {
+      onChanged();
+    }
+  }
   async function handleDeleteTask(id: string) {
     if (!confirm('Delete this task? This removes it from every export.')) return;
     const { error } = await supabase.from('tasks').delete().eq('id', id);
@@ -119,7 +193,13 @@ export default function TaskList({
                       <div style={{ fontWeight: 600 }}>Leave ({l.leave_type})</div>
                       <div className="muted">Approval: {l.status}</div>
                     </td>
-                    <td>{l.hours}</td>
+                    <td>
+                      <InlineHoursInput
+                        value={Number(l.hours)}
+                        editable={editable}
+                        onSave={(hrs) => handleSaveHours(l.id, 'leave', hrs)}
+                      />
+                    </td>
                     <td>—</td>
                     <td><span className="badge gray">Leave</span></td>
                     <td>—</td>
@@ -150,7 +230,13 @@ export default function TaskList({
                     <div style={{ fontWeight: 600 }}>{t.deliverable_title}</div>
                     {t.deliverable_detail && <div className="muted">{t.deliverable_detail}</div>}
                   </td>
-                  <td>{t.hours}</td>
+                  <td>
+                    <InlineHoursInput
+                      value={Number(t.hours)}
+                      editable={editable}
+                      onSave={(hrs) => handleSaveHours(t.id, 'task', hrs)}
+                    />
+                  </td>
                   <td>{t.reviewer || '—'}</td>
                   <td>{statusBadge(t.status)}</td>
                   <td style={{ whiteSpace: 'nowrap' }}>{t.planned_start_date || '—'}</td>

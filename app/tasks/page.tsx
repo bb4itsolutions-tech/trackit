@@ -299,6 +299,13 @@ export default function TasksPage() {
                 setEditingTask(t);
                 setModalOpen(true);
               }}
+              onHoursUpdated={(id, kind, hours) => {
+                if (kind === 'task') {
+                  setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, hours } : t)));
+                } else {
+                  setLeaves((prev) => prev.map((l) => (l.id === id ? { ...l, hours } : l)));
+                }
+              }}
               onChanged={loadData}
             />
           </div>
