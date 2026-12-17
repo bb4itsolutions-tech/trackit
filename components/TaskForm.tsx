@@ -14,6 +14,7 @@ interface Props {
   accounts: AccountRow[];
   workstreams: Workstream[];
   editingTask?: Task | null;
+  previousPercent?: number | null;
   inModal?: boolean;
   onSaved: () => void;
   onCancel?: () => void;
@@ -65,7 +66,7 @@ function taskToForm(task?: Task | null) {
 }
 
 export default function TaskForm({
-  ownerId, isLeadOrAdmin, accounts, workstreams, editingTask, inModal, onSaved, onCancel,
+  ownerId, isLeadOrAdmin, accounts, workstreams, editingTask, previousPercent, inModal, onSaved, onCancel,
 }: Props) {
   const [entryMode, setEntryMode] = useState<'task' | 'leave'>('task');
   const [form, setForm] = useState(() => taskToForm(editingTask));
@@ -311,6 +312,15 @@ export default function TaskForm({
             disabled={form.status === 'Completed'}
             onChange={(e) => update('percent_complete', Number(e.target.value))}
           />
+          {editingTask &&
+            previousPercent !== null &&
+            previousPercent !== undefined &&
+            form.status !== 'Completed' &&
+            form.percent_complete <= previousPercent && (
+              <div style={{ color: 'var(--red)', fontSize: 12, fontWeight: 600, marginTop: 4 }}>
+                ⚠ Warning: Progress has not increased from last week ({previousPercent}%).
+              </div>
+            )}
         </div>
       </div>
 

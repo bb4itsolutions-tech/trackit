@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
-import { addDays, formatMonthWeekHeader, getActiveReportingWeekStart, getDefaultReportingDate, startOfWeek, toLocalISO } from '@/lib/date';
+import { addDays, formatMonthWeekHeader, getActiveReportingWeekStart, startOfWeek, toLocalISO } from '@/lib/date';
 import { useProfile } from '@/lib/useProfile';
 import { AccountRow, LeaveRow, Task, Workstream } from '@/lib/types';
 import TaskForm from '@/components/TaskForm';
@@ -75,25 +75,35 @@ export default function TasksPage() {
           }
         }
 
-        const defaultDate = getDefaultReportingDate();
+        const leaveDates = new Set(
+          loadedLeaves
+            .filter((l) => l.leave_date >= activeWeekKey && l.leave_date <= activeWeekEndKey && Number(l.hours) >= 8)
+            .map((l) => l.leave_date)
+        );
+        const weekDates = [0, 1, 2, 3, 4]
+          .map((offset) => toLocalISO(addDays(activeWeekStart, offset)))
+          .filter((d) => !leaveDates.has(d));
+
         const toCopy = Array.from(latestByDeliverable.values())
           .filter((t) => t.status !== 'Completed')
-          .map((t) => ({
-            owner_id: profile.id,
-            reviewer: t.reviewer,
-            account_id: t.account_id,
-            workstream_id: t.workstream_id,
-            deliverable_id: t.deliverable_id,
-            deliverable_title: t.deliverable_title,
-            deliverable_detail: t.deliverable_detail,
-            ppt_title: t.ppt_title ?? null,
-            task_date: defaultDate,
-            hours: t.hours,
-            status: t.status,
-            percent_complete: t.percent_complete,
-            planned_start_date: t.planned_start_date,
-            actual_end_date: null,
-          }));
+          .flatMap((t) =>
+            weekDates.map((d) => ({
+              owner_id: profile.id,
+              reviewer: t.reviewer,
+              account_id: t.account_id,
+              workstream_id: t.workstream_id,
+              deliverable_id: t.deliverable_id,
+              deliverable_title: t.deliverable_title,
+              deliverable_detail: t.deliverable_detail,
+              ppt_title: t.ppt_title ?? null,
+              task_date: d,
+              hours: t.hours,
+              status: t.status,
+              percent_complete: t.percent_complete,
+              planned_start_date: t.planned_start_date,
+              actual_end_date: null,
+            }))
+          );
 
         if (toCopy.length > 0) {
           const { data: inserted } = await supabase.from('tasks').insert(toCopy).select('*');
@@ -163,6 +173,31 @@ export default function TasksPage() {
     return Array.from(map.values()).sort((a, b) => b.weekKey.localeCompare(a.weekKey));
   }, [tasks, leaves, activeWeekStart]);
 
+  // Map `${weekKey}::${deliverable_id}::${deliverable_title}` -> previous week's max percent_complete
+  const prevWeekPctByTaskKey = useMemo(() => {
+    const result = new Map<string, number>();
+    for (let i = 0; i < weekGroups.length - 1; i++) {
+      const curr = weekGroups[i];
+      const prev = weekGroups[i + 1];
+      const prevMax = new Map<string, number>();
+      for (const pt of prev.tasks) {
+        const dKey = `${pt.deliverable_id ?? ''}::${pt.deliverable_title}`;
+        const existing = prevMax.get(dKey);
+        if (existing === undefined || pt.percent_complete > existing) {
+          prevMax.set(dKey, pt.percent_complete);
+        }
+      }
+      for (const ct of curr.tasks) {
+        const dKey = `${ct.deliverable_id ?? ''}::${ct.deliverable_title}`;
+        const pPct = prevMax.get(dKey);
+        if (pPct !== undefined) {
+          result.set(ct.id, pPct);
+        }
+      }
+    }
+    return result;
+  }, [weekGroups]);
+
   if (profileLoading) return <p className="muted">Loading…</p>;
   if (!hasSession) return null;
   if (!profile) {
@@ -198,6 +233,7 @@ export default function TasksPage() {
               accounts={accounts}
               workstreams={workstreams}
               editingTask={editingTask}
+              previousPercent={editingTask ? prevWeekPctByTaskKey.get(editingTask.id) ?? null : null}
               inModal
               onSaved={() => {
                 setModalOpen(false);
@@ -238,6 +274,7 @@ export default function TasksPage() {
             <TaskList
               tasks={group.tasks}
               leaves={group.leaves}
+              prevWeekPctByTaskId={prevWeekPctByTaskKey}
               canEditAll={isLeadOrAdmin}
               currentUserId={profile.id}
               onEdit={(t) => {

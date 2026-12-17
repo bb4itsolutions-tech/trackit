@@ -6,6 +6,7 @@ import { LeaveRow, Task } from '@/lib/types';
 interface Props {
   tasks: Task[];
   leaves?: LeaveRow[];
+  prevWeekPctByTaskId?: Map<string, number>;
   canEditAll: boolean;
   currentUserId: string;
   onEdit: (task: Task) => void;
@@ -25,7 +26,7 @@ function statusBadge(status: Task['status']) {
 }
 
 export default function TaskList({
-  tasks, leaves = [], canEditAll, currentUserId, onEdit, onChanged, showOwnerColumn, ownerNames,
+  tasks, leaves = [], prevWeekPctByTaskId, canEditAll, currentUserId, onEdit, onChanged, showOwnerColumn, ownerNames,
 }: Props) {
   async function handleDeleteTask(id: string) {
     if (!confirm('Delete this task? This removes it from every export.')) return;
@@ -101,6 +102,9 @@ export default function TaskList({
 
             const t = row.data;
             const editable = canEditAll || t.owner_id === currentUserId;
+            const prevPct = prevWeekPctByTaskId?.get(t.id);
+            const notIncreased =
+              prevPct !== undefined && t.status !== 'Completed' && t.percent_complete <= prevPct;
             return (
               <tr key={`task-${t.id}`}>
                 {showOwnerColumn && <td>{ownerNames?.[t.owner_id] ?? '—'}</td>}
@@ -115,11 +119,16 @@ export default function TaskList({
                 <td>{statusBadge(t.status)}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{t.planned_start_date || '—'}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{t.actual_end_date || '—'}</td>
-                <td style={{ minWidth: 96 }}>
+                <td style={{ minWidth: 120 }}>
                   <div className="progress-track">
                     <div className="progress-fill" style={{ width: `${t.percent_complete}%` }} />
                   </div>
                   <span className="muted">{t.percent_complete}%</span>
+                  {notIncreased && (
+                    <div style={{ color: 'var(--red)', fontSize: 11, fontWeight: 600, marginTop: 2 }}>
+                      ⚠ Not increased (last week: {prevPct}%)
+                    </div>
+                  )}
                 </td>
                 <td>
                   {editable && (
