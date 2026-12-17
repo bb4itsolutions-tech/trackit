@@ -1,18 +1,23 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { addDays, getActiveReportingWeekStart, getDefaultReportingDate, startOfWeek, toLocalISO } from '@/lib/date';
 import { formatPptHeadline } from '@/lib/pptFormat';
-import { AccountRow, Task, Workstream } from '@/lib/types';
+import { AccountRow, LeaveRow, Task, Workstream } from '@/lib/types';
 
 const LEAVE_TYPES = ['Planned', 'Sick', 'Half day', 'Holiday', 'Unplanned', 'Other'];
+const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 
 interface Props {
   ownerId: string;
   isLeadOrAdmin?: boolean;
   accounts: AccountRow[];
   workstreams: Workstream[];
+  leaves?: LeaveRow[];
+  defaultAccountId?: string;
+  defaultWorkstreamId?: string;
+  defaultReviewer?: string;
   editingTask?: Task | null;
   previousPercent?: number | null;
   inModal?: boolean;
@@ -20,10 +25,10 @@ interface Props {
   onCancel?: () => void;
 }
 
-function createEmptyForm() {
+function createEmptyForm(defaults?: { accountId?: string; workstreamId?: string; reviewer?: string }) {
   return {
-    account_id: '',
-    workstream_id: '',
+    account_id: defaults?.accountId ?? '',
+    workstream_id: defaults?.workstreamId ?? '',
     deliverable_id: '',
     deliverable_title: '',
     deliverable_detail: '',
@@ -34,8 +39,20 @@ function createEmptyForm() {
     hours: 8,
     status: 'InProgress' as Task['status'],
     percent_complete: 0,
-    reviewer: '',
+    reviewer: defaults?.reviewer ?? '',
   };
+}
+
+function getWeekDayDates(isoDate: string): { iso: string; label: string }[] {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const ws = startOfWeek(new Date(y, m - 1, d));
+  return [0, 1, 2, 3, 4].map((offset) => {
+    const dt = addDays(ws, offset);
+    return {
+      iso: toLocalISO(dt),
+      label: `${DAY_LABELS[offset]} ${String(dt.getDate()).padStart(2, '0')}`,
+    };
+  });
 }
 
 function createEmptyLeave() {
@@ -46,8 +63,8 @@ function createEmptyLeave() {
   };
 }
 
-function taskToForm(task?: Task | null) {
-  if (!task) return createEmptyForm();
+function taskToForm(task?: Task | null, defaults?: { accountId?: string; workstreamId?: string; reviewer?: string }) {
+  if (!task) return createEmptyForm(defaults);
   return {
     account_id: task.account_id ?? '',
     workstream_id: task.workstream_id ?? '',
@@ -66,20 +83,59 @@ function taskToForm(task?: Task | null) {
 }
 
 export default function TaskForm({
-  ownerId, isLeadOrAdmin, accounts, workstreams, editingTask, previousPercent, inModal, onSaved, onCancel,
+  ownerId, isLeadOrAdmin, accounts, workstreams, leaves = [], defaultAccountId, defaultWorkstreamId, defaultReviewer, editingTask, previousPercent, inModal, onSaved, onCancel,
 }: Props) {
+  const defaults = useMemo(
+    () => ({ accountId: defaultAccountId, workstreamId: defaultWorkstreamId, reviewer: defaultReviewer }),
+    [defaultAccountId, defaultWorkstreamId, defaultReviewer]
+  );
   const [entryMode, setEntryMode] = useState<'task' | 'leave'>('task');
-  const [form, setForm] = useState(() => taskToForm(editingTask));
+  const [form, setForm] = useState(() => taskToForm(editingTask, defaults));
+  const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [leaveForm, setLeaveForm] = useState(() => createEmptyLeave());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const fullLeaveDates = useMemo(
+    () => new Set(leaves.filter((l) => Number(l.hours) >= 8).map((l) => l.leave_date)),
+    [leaves]
+  );
+
+  const weekDays = useMemo(() => getWeekDayDates(form.task_date), [form.task_date]);
+
   useEffect(() => {
-    setForm(taskToForm(editingTask));
+    const nextForm = taskToForm(editingTask, defaults);
+    setForm(nextForm);
     setLeaveForm(createEmptyLeave());
-    if (editingTask) setEntryMode('task');
+    if (editingTask) {
+      setEntryMode('task');
+      setSelectedDates([editingTask.task_date]);
+    } else {
+      const days = getWeekDayDates(nextForm.task_date);
+      setSelectedDates(
+        days
+          .map((d) => d.iso)
+          .filter((iso) => iso >= nextForm.task_date && !fullLeaveDates.has(iso))
+      );
+    }
     setError('');
-  }, [editingTask]);
+  }, [editingTask, defaults, fullLeaveDates]);
+
+  function handleDateChange(nextDate: string) {
+    setForm((f) => ({ ...f, task_date: nextDate }));
+    if (!editingTask) {
+      const days = getWeekDayDates(nextDate);
+      if (form.status === 'Completed') {
+        setSelectedDates([nextDate]);
+      } else {
+        setSelectedDates(
+          days
+            .map((d) => d.iso)
+            .filter((iso) => iso >= nextDate && !fullLeaveDates.has(iso))
+        );
+      }
+    }
+  }
 
   function update<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -128,11 +184,39 @@ export default function TaskForm({
       reviewer: form.reviewer || null,
     };
 
-    const { error } = editingTask
-      ? await supabase.from('tasks').update(payload).eq('id', editingTask.id)
-      : await supabase.from('tasks').insert(payload);
+    let saveErr: any = null;
+    if (editingTask) {
+      const { error } = await supabase.from('tasks').update(payload).eq('id', editingTask.id);
+      saveErr = error;
+    } else {
+      const datesToCreate = (selectedDates.length > 0 ? selectedDates : [form.task_date])
+        .filter((d) => !fullLeaveDates.has(d));
+      const targetDates = datesToCreate.length > 0 ? datesToCreate : [form.task_date];
 
-    if (error) { setSaving(false); setError(error.message); return; }
+      // Avoid duplicating if the same deliverable already exists on any of those dates
+      const { data: existingRows } = await supabase
+        .from('tasks')
+        .select('task_date')
+        .eq('owner_id', ownerId)
+        .eq('deliverable_title', form.deliverable_title)
+        .in('task_date', targetDates);
+
+      const existingSet = new Set((existingRows ?? []).map((r: any) => r.task_date));
+      const rowsToInsert = targetDates
+        .filter((d) => !existingSet.has(d))
+        .map((d) => ({
+          ...payload,
+          task_date: d,
+          actual_end_date: finalStatus === 'Completed' ? form.actual_end_date || d : null,
+        }));
+
+      if (rowsToInsert.length > 0) {
+        const { error } = await supabase.from('tasks').insert(rowsToInsert);
+        saveErr = error;
+      }
+    }
+
+    if (saveErr) { setSaving(false); setError(saveErr.message); return; }
 
     // Sync status & progress across all rows of this deliverable in the same week
     const targetOwnerId = editingTask ? editingTask.owner_id : ownerId;
@@ -222,7 +306,7 @@ export default function TaskForm({
     }
 
     setSaving(false);
-    setForm(createEmptyForm());
+    setForm(createEmptyForm(defaults));
     onSaved();
   }
 
@@ -362,8 +446,8 @@ export default function TaskForm({
 
       <div className="grid-3">
         <div className="field">
-          <label>Date</label>
-          <input type="date" value={form.task_date} onChange={(e) => update('task_date', e.target.value)} required />
+          <label>{editingTask ? 'Date' : 'Start Date'}</label>
+          <input type="date" value={form.task_date} onChange={(e) => handleDateChange(e.target.value)} required />
         </div>
         <div className="field">
           <label>Planned Start Date</label>
@@ -374,6 +458,68 @@ export default function TaskForm({
           <input type="date" value={form.actual_end_date} onChange={(e) => update('actual_end_date', e.target.value)} />
         </div>
       </div>
+
+      {!editingTask && (
+        <div className="field" style={{ background: 'var(--paper)', padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+            <label style={{ margin: 0 }}>Log for days in this week</label>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="ghost"
+                style={{ padding: '3px 8px', fontSize: 11.5 }}
+                onClick={() => setSelectedDates([form.task_date])}
+              >
+                Just this day
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                style={{ padding: '3px 8px', fontSize: 11.5 }}
+                onClick={() =>
+                  setSelectedDates(
+                    weekDays.map((d) => d.iso).filter((iso) => iso >= form.task_date && !fullLeaveDates.has(iso))
+                  )
+                }
+              >
+                Rest of week
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                style={{ padding: '3px 8px', fontSize: 11.5 }}
+                onClick={() =>
+                  setSelectedDates(weekDays.map((d) => d.iso).filter((iso) => !fullLeaveDates.has(iso)))
+                }
+              >
+                Full week
+              </button>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {weekDays.map((d) => {
+              const onLeave = fullLeaveDates.has(d.iso);
+              const active = selectedDates.includes(d.iso);
+              return (
+                <button
+                  key={d.iso}
+                  type="button"
+                  disabled={onLeave}
+                  className={active ? 'primary' : 'ghost'}
+                  style={{ padding: '5px 10px', fontSize: 12, opacity: onLeave ? 0.45 : 1 }}
+                  onClick={() =>
+                    setSelectedDates((prev) =>
+                      prev.includes(d.iso) ? prev.filter((x) => x !== d.iso) : [...prev, d.iso].sort()
+                    )
+                  }
+                >
+                  {d.label}{onLeave ? ' (Leave)' : ''}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="grid-2">
         <div className="field">
@@ -398,6 +544,15 @@ export default function TaskForm({
                 status: nextStatus,
                 percent_complete: nextStatus === 'Completed' ? 100 : f.percent_complete === 100 ? 90 : f.percent_complete,
               }));
+              if (!editingTask) {
+                if (nextStatus === 'Completed') {
+                  setSelectedDates([form.task_date]);
+                } else {
+                  setSelectedDates(
+                    weekDays.map((d) => d.iso).filter((iso) => iso >= form.task_date && !fullLeaveDates.has(iso))
+                  );
+                }
+              }
             }}
           >
             <option value="InProgress">In Progress</option>
