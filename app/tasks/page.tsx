@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
-import { formatMonthWeekHeader, getActiveReportingWeekStart, startOfWeek, toLocalISO } from '@/lib/date';
+import { addDays, formatMonthWeekHeader, getActiveReportingWeekStart, getDefaultReportingDate, startOfWeek, toLocalISO } from '@/lib/date';
 import { useProfile } from '@/lib/useProfile';
 import { AccountRow, LeaveRow, Task, Workstream } from '@/lib/types';
 import TaskForm from '@/components/TaskForm';
@@ -30,28 +30,84 @@ export default function TasksPage() {
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [workstreams, setWorkstreams] = useState<Workstream[]>([]);
-  const [ownerNames, setOwnerNames] = useState<Record<string, string>>({});
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
-  const [scope, setScope] = useState<'mine' | 'team'>('mine');
   const [loading, setLoading] = useState(true);
+  const carriedOverKeyRef = useRef<string | null>(null);
 
   const isLeadOrAdmin = profile?.role === 'Admin' || profile?.role === 'Lead';
+  const activeWeekStart = useMemo(() => getActiveReportingWeekStart(), []);
+  const activeWeekKey = useMemo(() => toLocalISO(activeWeekStart), [activeWeekStart]);
+  const activeWeekEndKey = useMemo(() => toLocalISO(addDays(activeWeekStart, 6)), [activeWeekStart]);
 
   const loadData = useCallback(async () => {
     if (!profile) return;
     setLoading(true);
-    let taskQuery = supabase.from('tasks').select('*').order('task_date', { ascending: false });
-    let leaveQuery = supabase.from('leaves').select('*').order('leave_date', { ascending: false });
-    if (scope === 'mine' || !isLeadOrAdmin) {
-      taskQuery = taskQuery.eq('owner_id', profile.id);
-      leaveQuery = leaveQuery.eq('user_id', profile.id);
+    const [{ data: tData }, { data: lData }] = await Promise.all([
+      supabase.from('tasks').select('*').eq('owner_id', profile.id).order('task_date', { ascending: false }),
+      supabase.from('leaves').select('*').eq('user_id', profile.id).order('leave_date', { ascending: false }),
+    ]);
+
+    let loadedTasks = (tData ?? []) as Task[];
+    const loadedLeaves = (lData ?? []) as LeaveRow[];
+
+    const carryKey = `${profile.id}:${activeWeekKey}`;
+    const hasActiveWeekTasks = loadedTasks.some(
+      (t) => t.task_date >= activeWeekKey && t.task_date <= activeWeekEndKey
+    );
+
+    if (!hasActiveWeekTasks && carriedOverKeyRef.current !== carryKey) {
+      carriedOverKeyRef.current = carryKey;
+      const priorTasks = loadedTasks.filter((t) => t.task_date < activeWeekKey);
+      if (priorTasks.length > 0) {
+        const latestPriorWeekKey = toLocalISO(startOfWeek(parseISODate(priorTasks[0].task_date)));
+        const latestPriorWeekEnd = toLocalISO(addDays(startOfWeek(parseISODate(priorTasks[0].task_date)), 6));
+        const prevWeekTasks = priorTasks.filter(
+          (t) => t.task_date >= latestPriorWeekKey && t.task_date <= latestPriorWeekEnd
+        );
+
+        // Keep the latest state of each deliverable from the previous week, and carry forward non-completed ones
+        const latestByDeliverable = new Map<string, Task>();
+        for (const t of prevWeekTasks) {
+          const key = `${t.deliverable_id ?? ''}::${t.deliverable_title}`;
+          if (!latestByDeliverable.has(key)) {
+            latestByDeliverable.set(key, t);
+          }
+        }
+
+        const defaultDate = getDefaultReportingDate();
+        const toCopy = Array.from(latestByDeliverable.values())
+          .filter((t) => t.status !== 'Completed')
+          .map((t) => ({
+            owner_id: profile.id,
+            reviewer: t.reviewer,
+            account_id: t.account_id,
+            workstream_id: t.workstream_id,
+            deliverable_id: t.deliverable_id,
+            deliverable_title: t.deliverable_title,
+            deliverable_detail: t.deliverable_detail,
+            ppt_title: t.ppt_title ?? null,
+            task_date: defaultDate,
+            hours: t.hours,
+            status: t.status,
+            percent_complete: t.percent_complete,
+            planned_start_date: t.planned_start_date,
+            actual_end_date: null,
+          }));
+
+        if (toCopy.length > 0) {
+          const { data: inserted } = await supabase.from('tasks').insert(toCopy).select('*');
+          if (inserted && inserted.length > 0) {
+            loadedTasks = [...(inserted as Task[]), ...loadedTasks];
+          }
+        }
+      }
     }
-    const [{ data: tData }, { data: lData }] = await Promise.all([taskQuery, leaveQuery]);
-    setTasks((tData ?? []) as Task[]);
-    setLeaves((lData ?? []) as LeaveRow[]);
+
+    setTasks(loadedTasks);
+    setLeaves(loadedLeaves);
     setLoading(false);
-  }, [profile, scope, isLeadOrAdmin]);
+  }, [profile, activeWeekKey, activeWeekEndKey]);
 
   useEffect(() => {
     if (!profileLoading && !hasSession) router.push('/login');
@@ -59,23 +115,17 @@ export default function TasksPage() {
 
   useEffect(() => {
     async function loadRefData() {
-      const [{ data: acc }, { data: ws }, { data: profiles }] = await Promise.all([
+      const [{ data: acc }, { data: ws }] = await Promise.all([
         supabase.from('accounts').select('*').order('name'),
         supabase.from('workstreams').select('*').order('name'),
-        supabase.from('profiles').select('id, name'),
       ]);
       setAccounts((acc ?? []) as AccountRow[]);
       setWorkstreams((ws ?? []) as Workstream[]);
-      const names: Record<string, string> = {};
-      (profiles ?? []).forEach((p: any) => { names[p.id] = p.name; });
-      setOwnerNames(names);
     }
     loadRefData();
   }, []);
 
   useEffect(() => { if (profile) loadData(); }, [profile, loadData]);
-
-  const activeWeekKey = useMemo(() => toLocalISO(getActiveReportingWeekStart()), []);
 
   const weekGroups = useMemo<WeekGroup[]>(() => {
     const map = new Map<string, WeekGroup>();
@@ -97,7 +147,7 @@ export default function TasksPage() {
     };
 
     // Always show the active reporting week (Mon/Tue -> previous week, Wed-Sun -> current week)
-    ensureGroup(getActiveReportingWeekStart());
+    ensureGroup(activeWeekStart);
 
     for (const t of tasks) {
       const g = ensureGroup(startOfWeek(parseISODate(t.task_date)));
@@ -111,7 +161,7 @@ export default function TasksPage() {
     }
 
     return Array.from(map.values()).sort((a, b) => b.weekKey.localeCompare(a.weekKey));
-  }, [tasks, leaves]);
+  }, [tasks, leaves, activeWeekStart]);
 
   if (profileLoading) return <p className="muted">Loading…</p>;
   if (!hasSession) return null;
@@ -131,20 +181,12 @@ export default function TasksPage() {
           <h1>Tasks</h1>
           <div className="muted">Week-wise Daily Status Tracker &amp; progress</div>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          {isLeadOrAdmin && (
-            <>
-              <button className={scope === 'mine' ? 'primary' : 'ghost'} onClick={() => setScope('mine')}>My tasks</button>
-              <button className={scope === 'team' ? 'primary' : 'ghost'} onClick={() => setScope('team')}>Whole team</button>
-            </>
-          )}
-          <button
-            className="primary"
-            onClick={() => { setEditingTask(null); setModalOpen(true); }}
-          >
-            + Add New Task
-          </button>
-        </div>
+        <button
+          className="primary"
+          onClick={() => { setEditingTask(null); setModalOpen(true); }}
+        >
+          + Add New Task
+        </button>
       </div>
 
       {modalOpen && (
@@ -203,8 +245,6 @@ export default function TasksPage() {
                 setModalOpen(true);
               }}
               onChanged={loadData}
-              showOwnerColumn={scope === 'team'}
-              ownerNames={ownerNames}
             />
           </div>
         ))
