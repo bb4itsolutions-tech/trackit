@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
-import { getDefaultReportingDate } from '@/lib/date';
+import { addDays, getActiveReportingWeekStart, getDefaultReportingDate, startOfWeek, toLocalISO } from '@/lib/date';
 import { formatPptHeadline } from '@/lib/pptFormat';
 import { AccountRow, Task, Workstream } from '@/lib/types';
 
@@ -105,6 +105,12 @@ export default function TaskForm({
       return;
     }
 
+    const finalStatus: Task['status'] =
+      form.percent_complete < 100 && form.status === 'Completed' ? 'InProgress' : form.status;
+    const finalPct = finalStatus === 'Completed' ? 100 : form.percent_complete;
+    const finalActualEnd =
+      finalStatus === 'Completed' ? form.actual_end_date || form.task_date : null;
+
     const payload = {
       owner_id: editingTask ? editingTask.owner_id : ownerId,
       account_id: form.account_id || null,
@@ -115,13 +121,10 @@ export default function TaskForm({
       ppt_title: form.ppt_title || null,
       task_date: form.task_date,
       planned_start_date: form.planned_start_date || null,
-      actual_end_date:
-        form.status === 'Completed'
-          ? form.actual_end_date || form.task_date
-          : form.actual_end_date || null,
+      actual_end_date: finalActualEnd,
       hours: form.hours,
-      status: form.status,
-      percent_complete: form.status === 'Completed' ? 100 : form.percent_complete,
+      status: finalStatus,
+      percent_complete: finalPct,
       reviewer: form.reviewer || null,
     };
 
@@ -129,8 +132,96 @@ export default function TaskForm({
       ? await supabase.from('tasks').update(payload).eq('id', editingTask.id)
       : await supabase.from('tasks').insert(payload);
 
+    if (error) { setSaving(false); setError(error.message); return; }
+
+    // Sync status & progress across all rows of this deliverable in the same week
+    const targetOwnerId = editingTask ? editingTask.owner_id : ownerId;
+    const [y, m, d] = form.task_date.split('-').map(Number);
+    const taskWeekStart = startOfWeek(new Date(y, m - 1, d));
+    const weekStartISO = toLocalISO(taskWeekStart);
+    const weekEndISO = toLocalISO(addDays(taskWeekStart, 6));
+
+    let syncQuery = supabase
+      .from('tasks')
+      .update({
+        status: finalStatus,
+        percent_complete: finalPct,
+        actual_end_date: finalActualEnd,
+      })
+      .eq('owner_id', targetOwnerId)
+      .eq('deliverable_title', form.deliverable_title)
+      .gte('task_date', weekStartISO)
+      .lte('task_date', weekEndISO);
+
+    if (form.deliverable_id) {
+      syncQuery = syncQuery.eq('deliverable_id', form.deliverable_id);
+    } else {
+      syncQuery = syncQuery.is('deliverable_id', null);
+    }
+    await syncQuery;
+
+    // If editing a task in the immediate previous week and it is not Completed,
+    // carry it forward into the active reporting week (Mon-Fri, skipping leave days & existing rows).
+    const activeWeekStart = getActiveReportingWeekStart();
+    const activeWeekISO = toLocalISO(activeWeekStart);
+    const prevWeekISO = toLocalISO(addDays(activeWeekStart, -7));
+
+    if (editingTask && weekStartISO === prevWeekISO && finalStatus !== 'Completed') {
+      const activeWeekEndISO = toLocalISO(addDays(activeWeekStart, 6));
+      const [{ data: existingActive }, { data: activeLeaves }] = await Promise.all([
+        supabase
+          .from('tasks')
+          .select('task_date, deliverable_id, deliverable_title')
+          .eq('owner_id', targetOwnerId)
+          .gte('task_date', activeWeekISO)
+          .lte('task_date', activeWeekEndISO),
+        supabase
+          .from('leaves')
+          .select('leave_date, hours')
+          .eq('user_id', targetOwnerId)
+          .gte('leave_date', activeWeekISO)
+          .lte('leave_date', activeWeekEndISO),
+      ]);
+
+      const fullLeaveDates = new Set(
+        (activeLeaves ?? []).filter((l: any) => Number(l.hours) >= 8).map((l: any) => l.leave_date)
+      );
+      const existingTaskDates = new Set(
+        (existingActive ?? [])
+          .filter(
+            (t: any) =>
+              t.deliverable_title === form.deliverable_title &&
+              (t.deliverable_id ?? '') === (form.deliverable_id ?? '')
+          )
+          .map((t: any) => t.task_date)
+      );
+
+      const toInsert = [0, 1, 2, 3, 4]
+        .map((offset) => toLocalISO(addDays(activeWeekStart, offset)))
+        .filter((dayISO) => !fullLeaveDates.has(dayISO) && !existingTaskDates.has(dayISO))
+        .map((dayISO) => ({
+          owner_id: targetOwnerId,
+          reviewer: form.reviewer || null,
+          account_id: form.account_id || null,
+          workstream_id: form.workstream_id || null,
+          deliverable_id: form.deliverable_id || null,
+          deliverable_title: form.deliverable_title,
+          deliverable_detail: form.deliverable_detail || null,
+          ppt_title: form.ppt_title || null,
+          task_date: dayISO,
+          hours: form.hours,
+          status: finalStatus,
+          percent_complete: finalPct,
+          planned_start_date: form.planned_start_date || null,
+          actual_end_date: null,
+        }));
+
+      if (toInsert.length > 0) {
+        await supabase.from('tasks').insert(toInsert);
+      }
+    }
+
     setSaving(false);
-    if (error) { setError(error.message); return; }
     setForm(createEmptyForm());
     onSaved();
   }
@@ -298,19 +389,35 @@ export default function TaskForm({
       <div className="grid-2">
         <div className="field">
           <label>Status</label>
-          <select value={form.status} onChange={(e) => update('status', e.target.value as any)}>
+          <select
+            value={form.status}
+            onChange={(e) => {
+              const nextStatus = e.target.value as Task['status'];
+              setForm((f) => ({
+                ...f,
+                status: nextStatus,
+                percent_complete: nextStatus === 'Completed' ? 100 : f.percent_complete === 100 ? 90 : f.percent_complete,
+              }));
+            }}
+          >
             <option value="InProgress">In Progress</option>
             <option value="Completed">Completed</option>
             <option value="Blocked">Blocked</option>
           </select>
         </div>
         <div className="field">
-          <label>% Complete {form.status === 'Completed' ? '(auto = 100%)' : ''}</label>
+          <label>% Complete {form.status === 'Completed' ? '(lowering < 100% moves to In Progress)' : ''}</label>
           <input
             type="number" min="0" max="100"
-            value={form.status === 'Completed' ? 100 : form.percent_complete}
-            disabled={form.status === 'Completed'}
-            onChange={(e) => update('percent_complete', Number(e.target.value))}
+            value={form.percent_complete}
+            onChange={(e) => {
+              const pct = Math.max(0, Math.min(100, Number(e.target.value)));
+              setForm((f) => ({
+                ...f,
+                percent_complete: pct,
+                status: pct < 100 && f.status === 'Completed' ? 'InProgress' : pct === 100 ? 'Completed' : f.status,
+              }));
+            }}
           />
           {editingTask &&
             previousPercent !== null &&

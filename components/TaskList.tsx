@@ -7,6 +7,7 @@ interface Props {
   tasks: Task[];
   leaves?: LeaveRow[];
   prevWeekPctByTaskId?: Map<string, number>;
+  locked?: boolean;
   canEditAll: boolean;
   currentUserId: string;
   onEdit: (task: Task) => void;
@@ -26,7 +27,7 @@ function statusBadge(status: Task['status']) {
 }
 
 export default function TaskList({
-  tasks, leaves = [], prevWeekPctByTaskId, canEditAll, currentUserId, onEdit, onChanged, showOwnerColumn, ownerNames,
+  tasks, leaves = [], prevWeekPctByTaskId, locked = false, canEditAll, currentUserId, onEdit, onChanged, showOwnerColumn, ownerNames,
 }: Props) {
   async function handleDeleteTask(id: string) {
     if (!confirm('Delete this task? This removes it from every export.')) return;
@@ -73,7 +74,7 @@ export default function TaskList({
           {rows.map((row) => {
             if (row.kind === 'leave') {
               const l = row.data;
-              const editable = canEditAll || l.user_id === currentUserId;
+              const editable = !locked && (canEditAll || l.user_id === currentUserId);
               return (
                 <tr key={`leave-${l.id}`}>
                   {showOwnerColumn && <td>{ownerNames?.[l.user_id] ?? '—'}</td>}
@@ -101,7 +102,7 @@ export default function TaskList({
             }
 
             const t = row.data;
-            const editable = canEditAll || t.owner_id === currentUserId;
+            const editable = !locked && (canEditAll || t.owner_id === currentUserId);
             const prevPct = prevWeekPctByTaskId?.get(t.id);
             const notIncreased =
               prevPct !== undefined && t.status !== 'Completed' && t.percent_complete <= prevPct;

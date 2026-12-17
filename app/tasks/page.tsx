@@ -39,6 +39,7 @@ export default function TasksPage() {
   const activeWeekStart = useMemo(() => getActiveReportingWeekStart(), []);
   const activeWeekKey = useMemo(() => toLocalISO(activeWeekStart), [activeWeekStart]);
   const activeWeekEndKey = useMemo(() => toLocalISO(addDays(activeWeekStart, 6)), [activeWeekStart]);
+  const prevWeekKey = useMemo(() => toLocalISO(addDays(activeWeekStart, -7)), [activeWeekStart]);
 
   const loadData = useCallback(async () => {
     if (!profile) return;
@@ -254,13 +255,18 @@ export default function TasksPage() {
       ) : weekGroups.length === 0 ? (
         <div className="card"><p className="muted">No tasks or leaves logged yet. Click &ldquo;+ Add New Task&rdquo; above to get started.</p></div>
       ) : (
-        weekGroups.map((group) => (
+        weekGroups.map((group) => {
+          const isLocked = group.weekKey < prevWeekKey;
+          return (
           <div key={group.weekKey} className="card">
             <div className="toolbar" style={{ marginBottom: 12 }}>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                 <h2 style={{ margin: 0 }}>{group.header}</h2>
                 {group.weekKey === activeWeekKey && (
                   <span className="badge amber">Active Week</span>
+                )}
+                {isLocked && (
+                  <span className="badge gray">Locked</span>
                 )}
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -275,6 +281,7 @@ export default function TasksPage() {
               tasks={group.tasks}
               leaves={group.leaves}
               prevWeekPctByTaskId={prevWeekPctByTaskKey}
+              locked={isLocked}
               canEditAll={isLeadOrAdmin}
               currentUserId={profile.id}
               onEdit={(t) => {
@@ -284,7 +291,8 @@ export default function TasksPage() {
               onChanged={loadData}
             />
           </div>
-        ))
+          );
+        })
       )}
     </div>
   );
