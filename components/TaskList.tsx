@@ -1,13 +1,11 @@
 'use client';
 
 import { supabase } from '@/lib/supabaseClient';
-import { AccountRow, LeaveRow, Task, Workstream } from '@/lib/types';
+import { LeaveRow, Task } from '@/lib/types';
 
 interface Props {
   tasks: Task[];
   leaves?: LeaveRow[];
-  accounts: AccountRow[];
-  workstreams: Workstream[];
   canEditAll: boolean;
   currentUserId: string;
   onEdit: (task: Task) => void;
@@ -16,6 +14,10 @@ interface Props {
   ownerNames?: Record<string, string>;
 }
 
+type WeekRow =
+  | { kind: 'task'; date: string; data: Task }
+  | { kind: 'leave'; date: string; data: LeaveRow };
+
 function statusBadge(status: Task['status']) {
   const cls = status === 'Completed' ? 'green' : status === 'Blocked' ? 'red' : 'amber';
   const label = status === 'InProgress' ? 'In Progress' : status;
@@ -23,11 +25,8 @@ function statusBadge(status: Task['status']) {
 }
 
 export default function TaskList({
-  tasks, leaves = [], accounts, workstreams, canEditAll, currentUserId, onEdit, onChanged, showOwnerColumn, ownerNames,
+  tasks, leaves = [], canEditAll, currentUserId, onEdit, onChanged, showOwnerColumn, ownerNames,
 }: Props) {
-  const getAccount = (id: string | null) => accounts.find((a) => a.id === id);
-  const workstreamName = (id: string | null) => workstreams.find((w) => w.id === id)?.name ?? '—';
-
   async function handleDeleteTask(id: string) {
     if (!confirm('Delete this task? This removes it from every export.')) return;
     const { error } = await supabase.from('tasks').delete().eq('id', id);
@@ -46,6 +45,11 @@ export default function TaskList({
     return <p className="muted">No tasks or leaves logged for this week yet.</p>;
   }
 
+  const rows: WeekRow[] = [
+    ...tasks.map((t): WeekRow => ({ kind: 'task', date: t.task_date, data: t })),
+    ...leaves.map((l): WeekRow => ({ kind: 'leave', date: l.leave_date, data: l })),
+  ].sort((a, b) => a.date.localeCompare(b.date));
+
   return (
     <div className="table-wrap">
       <table>
@@ -53,8 +57,6 @@ export default function TaskList({
           <tr>
             {showOwnerColumn && <th>Owner</th>}
             <th>Date</th>
-            <th>Account</th>
-            <th>Project</th>
             <th>Deliverable ID</th>
             <th>Deliverable</th>
             <th>Hours</th>
@@ -67,15 +69,42 @@ export default function TaskList({
           </tr>
         </thead>
         <tbody>
-          {tasks.map((t) => {
+          {rows.map((row) => {
+            if (row.kind === 'leave') {
+              const l = row.data;
+              const editable = canEditAll || l.user_id === currentUserId;
+              return (
+                <tr key={`leave-${l.id}`}>
+                  {showOwnerColumn && <td>{ownerNames?.[l.user_id] ?? '—'}</td>}
+                  <td style={{ whiteSpace: 'nowrap' }}>{l.leave_date}</td>
+                  <td>Leave</td>
+                  <td>
+                    <div style={{ fontWeight: 600 }}>Leave ({l.leave_type})</div>
+                    <div className="muted">Approval: {l.status}</div>
+                  </td>
+                  <td>{l.hours}</td>
+                  <td>—</td>
+                  <td><span className="badge gray">Leave</span></td>
+                  <td>—</td>
+                  <td>—</td>
+                  <td>—</td>
+                  <td>
+                    {editable && (
+                      <div className="row-actions">
+                        <button className="ghost danger" onClick={() => handleDeleteLeave(l.id)}>Delete</button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            }
+
+            const t = row.data;
             const editable = canEditAll || t.owner_id === currentUserId;
-            const acc = getAccount(t.account_id);
             return (
               <tr key={`task-${t.id}`}>
                 {showOwnerColumn && <td>{ownerNames?.[t.owner_id] ?? '—'}</td>}
                 <td style={{ whiteSpace: 'nowrap' }}>{t.task_date}</td>
-                <td>{acc?.name ?? '—'}</td>
-                <td>{acc?.project ?? workstreamName(t.workstream_id)}</td>
                 <td>{t.deliverable_id || '—'}</td>
                 <td style={{ minWidth: 220 }}>
                   <div style={{ fontWeight: 600 }}>{t.deliverable_title}</div>
@@ -97,35 +126,6 @@ export default function TaskList({
                     <div className="row-actions">
                       <button className="ghost" onClick={() => onEdit(t)}>Edit</button>
                       <button className="ghost danger" onClick={() => handleDeleteTask(t.id)}>Delete</button>
-                    </div>
-                  )}
-                </td>
-              </tr>
-            );
-          })}
-          {leaves.map((l) => {
-            const editable = canEditAll || l.user_id === currentUserId;
-            return (
-              <tr key={`leave-${l.id}`}>
-                {showOwnerColumn && <td>{ownerNames?.[l.user_id] ?? '—'}</td>}
-                <td style={{ whiteSpace: 'nowrap' }}>{l.leave_date}</td>
-                <td>—</td>
-                <td>—</td>
-                <td>Leave</td>
-                <td>
-                  <div style={{ fontWeight: 600 }}>Leave ({l.leave_type})</div>
-                  <div className="muted">Approval: {l.status}</div>
-                </td>
-                <td>{l.hours}</td>
-                <td>—</td>
-                <td><span className="badge gray">Leave</span></td>
-                <td>—</td>
-                <td>—</td>
-                <td>—</td>
-                <td>
-                  {editable && (
-                    <div className="row-actions">
-                      <button className="ghost danger" onClick={() => handleDeleteLeave(l.id)}>Delete</button>
                     </div>
                   )}
                 </td>

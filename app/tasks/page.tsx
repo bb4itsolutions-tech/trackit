@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
-import { formatMonthWeekHeader, startOfWeek, toLocalISO } from '@/lib/date';
+import { formatMonthWeekHeader, getActiveReportingWeekStart, startOfWeek, toLocalISO } from '@/lib/date';
 import { useProfile } from '@/lib/useProfile';
 import { AccountRow, LeaveRow, Task, Workstream } from '@/lib/types';
 import TaskForm from '@/components/TaskForm';
@@ -75,10 +75,11 @@ export default function TasksPage() {
 
   useEffect(() => { if (profile) loadData(); }, [profile, loadData]);
 
+  const activeWeekKey = useMemo(() => toLocalISO(getActiveReportingWeekStart()), []);
+
   const weekGroups = useMemo<WeekGroup[]>(() => {
     const map = new Map<string, WeekGroup>();
-    const ensureGroup = (isoDate: string) => {
-      const ws = startOfWeek(parseISODate(isoDate));
+    const ensureGroup = (ws: Date) => {
       const key = toLocalISO(ws);
       let g = map.get(key);
       if (!g) {
@@ -95,13 +96,16 @@ export default function TasksPage() {
       return g;
     };
 
+    // Always show the active reporting week (Mon/Tue -> previous week, Wed-Sun -> current week)
+    ensureGroup(getActiveReportingWeekStart());
+
     for (const t of tasks) {
-      const g = ensureGroup(t.task_date);
+      const g = ensureGroup(startOfWeek(parseISODate(t.task_date)));
       g.tasks.push(t);
       g.totalHours += Number(t.hours || 0);
     }
     for (const l of leaves) {
-      const g = ensureGroup(l.leave_date);
+      const g = ensureGroup(startOfWeek(parseISODate(l.leave_date)));
       g.leaves.push(l);
       g.totalHours += Number(l.hours || 0);
     }
@@ -175,7 +179,12 @@ export default function TasksPage() {
         weekGroups.map((group) => (
           <div key={group.weekKey} className="card">
             <div className="toolbar" style={{ marginBottom: 12 }}>
-              <h2 style={{ margin: 0 }}>{group.header}</h2>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                <h2 style={{ margin: 0 }}>{group.header}</h2>
+                {group.weekKey === activeWeekKey && (
+                  <span className="badge amber">Active Week</span>
+                )}
+              </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <span className="badge green">{group.tasks.length} tasks</span>
                 {group.leaves.length > 0 && (
@@ -187,8 +196,6 @@ export default function TasksPage() {
             <TaskList
               tasks={group.tasks}
               leaves={group.leaves}
-              accounts={accounts}
-              workstreams={workstreams}
               canEditAll={isLeadOrAdmin}
               currentUserId={profile.id}
               onEdit={(t) => {

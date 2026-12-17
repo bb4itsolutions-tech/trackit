@@ -39,10 +39,19 @@ export function formatMonthWeekHeader(weekStart: Date): string {
   return `${monFri} Week ${weekOfMonth} (${dStart} ${monStart} – ${dFri} ${monFri} ${friday.getFullYear()})`;
 }
 
+export function getActiveReportingWeekStart(now = new Date()): Date {
+  const day = now.getDay();
+  // On Monday (1) or Tuesday (2), keep showing the previous week as the active reporting week.
+  // From Wednesday (3) onward, switch to the current week.
+  const base = (day === 1 || day === 2) ? addDays(now, -7) : now;
+  return startOfWeek(base);
+}
+
 export function getDefaultReportingDate(now = new Date()): string {
-  // When updating on Monday, default to previous week's Friday; otherwise use today.
-  if (now.getDay() === 1) {
-    return toLocalISO(addDays(now, -3));
+  const day = now.getDay();
+  // On Monday or Tuesday, default new entries to previous week's Friday; otherwise today.
+  if (day === 1 || day === 2) {
+    return toLocalISO(addDays(startOfWeek(now), -3));
   }
   return toLocalISO(now);
 }
