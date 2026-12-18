@@ -99,7 +99,7 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
   type SheetEntry = {
     weekEnding: string;
     dateISO: string;
-    ownerName: string;
+    resourceKey: string;
     values: any[];
   };
 
@@ -131,7 +131,7 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
     addEntry(sheetName, {
       weekEnding: getWeekEndingLabel(t.task_date),
       dateISO: t.task_date,
-      ownerName,
+      resourceKey: trackerId,
       values: [
         getWeekEndingLabel(t.task_date),
         parseISODateUTC(t.task_date),
@@ -164,7 +164,7 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
     addEntry(sheetName, {
       weekEnding: getWeekEndingLabel(l.leave_date),
       dateISO: l.leave_date,
-      ownerName,
+      resourceKey: trackerId,
       values: [
         getWeekEndingLabel(l.leave_date),
         parseISODateUTC(l.leave_date),
@@ -200,7 +200,7 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
           preservedSpecialRows.push({
             weekEnding: String(row.getCell(1).text || 'Week 2'),
             dateISO: dtISO,
-            ownerName: String(row.getCell(7).text || ''),
+            resourceKey: String(row.getCell(7).text || ''),
             values: Array.from({ length: 15 }, (_, idx) => row.getCell(idx + 1).value),
           });
         }
@@ -225,20 +225,44 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
     const allRows = [...entries, ...preservedSpecialRows].sort((a, b) => {
       const wkCmp = a.weekEnding.localeCompare(b.weekEnding);
       if (wkCmp !== 0) return wkCmp;
-      const ownCmp = a.ownerName.localeCompare(b.ownerName);
-      if (ownCmp !== 0) return ownCmp;
+      const resCmp = a.resourceKey.localeCompare(b.resourceKey);
+      if (resCmp !== 0) return resCmp;
       return a.dateISO.localeCompare(b.dateISO);
     });
 
-    allRows.forEach((item, idx) => {
-      const r = sheet!.getRow(idx + 2);
-      r.values = item.values;
-      [2, 5, 6, 14, 15].forEach((colIdx) => {
-        const cell = r.getCell(colIdx);
-        if (cell.value instanceof Date) {
-          cell.numFmt = 'dd-mmm-yy';
+    // Insert a single blank separator row between each resource's block, matching original Excel
+    const rowsWithSeparators: (SheetEntry | null)[] = [];
+    for (let i = 0; i < allRows.length; i++) {
+      if (i > 0) {
+        const prev = allRows[i - 1];
+        const curr = allRows[i];
+        if (prev.weekEnding !== curr.weekEnding || prev.resourceKey !== curr.resourceKey) {
+          rowsWithSeparators.push(null);
         }
-      });
+      }
+      rowsWithSeparators.push(allRows[i]);
+    }
+
+    const thinBlack = { style: 'thin' as const, color: { argb: 'FF000000' } };
+    const cellBorder = { top: thinBlack, bottom: thinBlack, left: thinBlack, right: thinBlack };
+    const cellFont = { name: 'Calibri', size: 11, color: { argb: 'FF000000' } };
+
+    rowsWithSeparators.forEach((item, idx) => {
+      const r = sheet!.getRow(idx + 2);
+      if (!item) {
+        r.values = [];
+        r.commit();
+        return;
+      }
+      r.values = item.values;
+      for (let c = 1; c <= 15; c++) {
+        const cell = r.getCell(c);
+        cell.font = cellFont;
+        cell.border = cellBorder;
+        if ((c === 2 || c === 5 || c === 6 || c === 14 || c === 15) && cell.value instanceof Date) {
+          cell.numFmt = 'd-mmm-yy';
+        }
+      }
       r.commit();
     });
   }
@@ -249,9 +273,12 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
 export async function exportDailyStatusTracker(ctx: ExportContext) {
   const wb = await buildDailyStatusWorkbook(ctx);
   const buffer = await wb.xlsx.writeBuffer();
+  const [y, m] = ctx.weekEndISO.split('-').map(Number);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const suffix = `${months[(m || 12) - 1]}${y || 2026}`;
   downloadBlob(
     new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    `Affine_TGS_Daily_Status_Tracker_${ctx.weekEndISO}.xlsx`
+    `Affine_TGS_Daily_Status_Tracker_till_${suffix}.xlsx`
   );
 }
 
