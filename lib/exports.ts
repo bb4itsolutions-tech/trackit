@@ -283,88 +283,106 @@ export async function exportDailyStatusTracker(ctx: ExportContext) {
   );
 }
 
-export async function exportWeeklyHealthTracker(ctx: ExportContext) {
+const HEALTH_RESOURCE_ROWS: { row: number; ownerName: string; projectLabel: string }[] = [
+  { row: 7, ownerName: 'Basha', projectLabel: 'TGS_Basha_NES25' },
+  { row: 8, ownerName: 'Varshini', projectLabel: 'TGS_Srivarshini' },
+  { row: 9, ownerName: 'Siva', projectLabel: 'TGS_Sivanarayana_Jamapala' },
+  { row: 10, ownerName: 'Harshath', projectLabel: 'Harshath-GIS' },
+];
+
+function formatOrdinalDayMonth(isoDate: string): string {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const [, m, d] = isoDate.split('-').map(Number);
+  const suf = d % 10 === 1 && d !== 11 ? 'st' : d % 10 === 2 && d !== 12 ? 'nd' : d % 10 === 3 && d !== 13 ? 'rd' : 'th';
+  return `${d}${suf} ${months[(m || 1) - 1]}`;
+}
+
+export async function buildWeeklyHealthWorkbook(ctx: ExportContext) {
   const ExcelJS = (await import('exceljs')).default;
   const wb = new ExcelJS.Workbook();
 
-  const utilSheet = wb.addWorksheet('Resource Utilization');
-  utilSheet.columns = [
-    { header: 'Resource', key: 'resource', width: 22 },
-    { header: 'Work Hours', key: 'hours', width: 14 },
-    { header: 'Utilization %', key: 'util', width: 16 },
-    { header: 'Tasks Count', key: 'count', width: 14 },
-    { header: 'Deliverable IDs', key: 'deliverables', width: 38 },
-  ];
-  styleHeaderRow(utilSheet.getRow(1));
-  utilSheet.views = [{ state: 'frozen', ySplit: 1 }];
-
-  ctx.profiles.forEach((p, idx) => {
-    const owned = ctx.tasks.filter((t) => t.owner_id === p.id);
-    const hrs = owned.reduce((sum, t) => sum + Number(t.hours), 0);
-    const ids = Array.from(new Set(owned.map((t) => t.deliverable_id).filter(Boolean))).join(', ');
-    const rowNum = idx + 2;
-    const row = utilSheet.addRow({
-      resource: p.name,
-      hours: hrs,
-      util: { formula: `B${rowNum}/40` },
-      count: owned.length,
-      deliverables: ids || '—',
-    });
-    row.getCell('hours').numFmt = '0.0';
-    row.getCell('util').numFmt = '0%';
-  });
-
-  if (ctx.profiles.length > 0) {
-    const lastDataRow = ctx.profiles.length + 1;
-    const totalRow = utilSheet.addRow({
-      resource: 'Total / Average',
-      hours: { formula: `SUM(B2:B${lastDataRow})` },
-      util: { formula: `AVERAGE(C2:C${lastDataRow})` },
-      count: { formula: `SUM(D2:D${lastDataRow})` },
-      deliverables: '',
-    });
-    totalRow.font = { bold: true };
-    totalRow.getCell('hours').numFmt = '0.0';
-    totalRow.getCell('util').numFmt = '0%';
+  if (ctx.templateBuffer) {
+    await wb.xlsx.load(ctx.templateBuffer as any);
+  } else {
+    const res = await fetch('/templates/Affine_TGS_Weekly_Health_Tracker_Template.xlsx');
+    if (!res.ok) throw new Error('Failed to load Weekly Health Tracker template.');
+    const buf = await res.arrayBuffer();
+    await wb.xlsx.load(buf);
   }
 
-  const kpiSheet = wb.addWorksheet('Weekly KPIs & Status');
-  kpiSheet.columns = [
-    { header: 'Metric', key: 'metric', width: 30 },
-    { header: 'Value', key: 'value', width: 60 },
+  const ws = wb.worksheets[0];
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const [y, m, d] = ctx.weekEndISO.split('-').map(Number);
+  const dd = String(d || 1).padStart(2, '0');
+  const mon = months[(m || 12) - 1];
+  ws.name = `${dd} ${mon} ${y || 2026}`;
+
+  // Overall Status & KPI Metrics (B5:D5 keep template AVERAGE(J7:J10)/40 formulas)
+  ws.getRow(3).getCell(2).value = ctx.metrics.overall_status;
+  const r5 = ws.getRow(5);
+  r5.getCell(5).value = ctx.metrics.client_deliverables;
+  r5.getCell(6).value = ctx.metrics.client_errors;
+  r5.getCell(7).value = ctx.metrics.internal_errors;
+  r5.getCell(8).value = ctx.metrics.escalations;
+  r5.getCell(9).value = `${ctx.metrics.client_moms}/${ctx.metrics.client_moms_missed}`;
+  r5.getCell(10).value = `${ctx.metrics.onsite_moms}/${ctx.metrics.onsite_moms_missed}`;
+  r5.getCell(11).value = ctx.metrics.client_meetings;
+  r5.getCell(12).value = ctx.metrics.onsite_offshore_meetings;
+
+  // Resource rows 7..10
+  const profileByName = new Map(ctx.profiles.map((p) => [p.name.toLowerCase(), p.id]));
+  const profileNameById = new Map(ctx.profiles.map((p) => [p.id, p.name]));
+
+  for (const cfg of HEALTH_RESOURCE_ROWS) {
+    const ownerId = profileByName.get(cfg.ownerName.toLowerCase());
+    const owned = ownerId ? ctx.tasks.filter((t) => t.owner_id === ownerId) : [];
+    const hrs = owned.reduce((sum, t) => sum + Number(t.hours || 0), 0);
+    const ids = Array.from(new Set(owned.map((t) => t.deliverable_id).filter(Boolean))).join(', ');
+
+    const row = ws.getRow(cfg.row);
+    row.getCell(2).value = cfg.projectLabel;
+    row.getCell(6).value = ids || 'NA';
+    row.getCell(10).value = hrs;
+  }
+
+  // Row 11: Offshore Challenges
+  ws.getRow(11).getCell(2).value = ctx.metrics.offshore_challenges || 'NA';
+
+  // Row 12: Additional Comments (Holidays / Planned Leaves / Unplanned Leaves)
+  const weekLeaves = ctx.leaves ?? [];
+  const holidays = weekLeaves
+    .filter((l) => l.leave_type === 'Holiday')
+    .map((l) => `${profileNameById.get(l.user_id) ?? 'Team'} - ${formatOrdinalDayMonth(l.leave_date)}`);
+  const planned = weekLeaves
+    .filter((l) => l.leave_type === 'Planned' || l.leave_type === 'Half day' || l.leave_type === 'Other')
+    .map((l) => `${profileNameById.get(l.user_id) ?? 'Team'} - ${formatOrdinalDayMonth(l.leave_date)}`);
+  const unplanned = weekLeaves
+    .filter((l) => l.leave_type === 'Sick' || l.leave_type === 'Unplanned')
+    .map((l) => `${profileNameById.get(l.user_id) ?? 'Team'} - ${formatOrdinalDayMonth(l.leave_date)}`);
+
+  const commentLines = [
+    `Holidays: ${holidays.length ? holidays.join(', ') : 'NA'}`,
+    `Planned Leaves: ${planned.length ? planned.join(', ') : 'NA'}`,
+    `Unplanned Leaves: ${unplanned.length ? unplanned.join(', ') : 'NA'}`,
   ];
-  styleHeaderRow(kpiSheet.getRow(1));
+  if (ctx.metrics.additional_comments && ctx.metrics.additional_comments.trim()) {
+    commentLines.push(ctx.metrics.additional_comments.trim());
+  }
+  ws.getRow(12).getCell(2).value = commentLines.join('\n');
 
-  const totalHours = ctx.tasks.reduce((sum, t) => sum + Number(t.hours), 0);
-  const avgUtil = ctx.profiles.length ? totalHours / ctx.profiles.length / 40 : 0;
+  return wb;
+}
 
-  const kpiRows: [string, string | number][] = [
-    ['Week', `${ctx.weekStartISO} to ${ctx.weekEndISO}`],
-    ['Overall Status', ctx.metrics.overall_status],
-    ['Total Hours Logged', totalHours],
-    ['Average Utilization (of 40h)', `${(avgUtil * 100).toFixed(0)}%`],
-    ['Client Deliverables', ctx.metrics.client_deliverables],
-    ['Client Errors', ctx.metrics.client_errors],
-    ['Internal Errors', ctx.metrics.internal_errors],
-    ['Escalations', ctx.metrics.escalations],
-    ['Client MoMs', ctx.metrics.client_moms],
-    ['Client MoMs Missed', ctx.metrics.client_moms_missed],
-    ['Onsite MoMs', ctx.metrics.onsite_moms],
-    ['Onsite MoMs Missed', ctx.metrics.onsite_moms_missed],
-    ['Client Meetings', ctx.metrics.client_meetings],
-    ['Onsite-Offshore Meetings', ctx.metrics.onsite_offshore_meetings],
-    ['Offshore Challenges', ctx.metrics.offshore_challenges || 'NA'],
-    ['Additional Comments', ctx.metrics.additional_comments || '—'],
-  ];
-  kpiRows.forEach(([metric, value]) => {
-    const r = kpiSheet.addRow({ metric, value });
-    r.alignment = { vertical: 'top', wrapText: true };
-  });
-
+export async function exportWeeklyHealthTracker(ctx: ExportContext) {
+  const wb = await buildWeeklyHealthWorkbook(ctx);
   const buffer = await wb.xlsx.writeBuffer();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const [y, m, d] = ctx.weekEndISO.split('-').map(Number);
+  const dd = String(d || 1).padStart(2, '0');
+  const mon = months[(m || 12) - 1];
   downloadBlob(
     new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    `Weekly_Health_Tracker_${ctx.weekStartISO}_to_${ctx.weekEndISO}.xlsx`
+    `Affine_TGS_ Weekly Health Tracker _${dd}${mon}${y || 2026}.xlsx`
   );
 }
 
