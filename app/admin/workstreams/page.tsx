@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
 import { addDays, getActiveReportingWeekStart, toLocalISO } from '@/lib/date';
@@ -19,6 +19,8 @@ export default function AdminPage() {
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const hasLoadedRef = useRef(false);
+  const profileId = profile?.id ?? null;
 
   // Team modal state
   const [showAddUser, setShowAddUser] = useState(false);
@@ -48,7 +50,7 @@ export default function AdminPage() {
   const [newAccProject, setNewAccProject] = useState('');
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     const [{ data: ppl }, { data: ws }, { data: acc }] = await Promise.all([
       supabase
         .from('profiles')
@@ -61,6 +63,7 @@ export default function AdminPage() {
     setProfiles((ppl ?? []) as Profile[]);
     setWorkstreams((ws ?? []) as Workstream[]);
     setAccounts((acc ?? []) as AccountRow[]);
+    hasLoadedRef.current = true;
     setLoading(false);
   }, []);
 
@@ -73,7 +76,7 @@ export default function AdminPage() {
     }
   }, [profile, profileLoading, hasSession, router]);
 
-  useEffect(() => { if (profile) load(); }, [profile, load]);
+  useEffect(() => { if (profileId) load(); }, [profileId, load]);
 
   function handleNameChange(name: string) {
     const clean = name.trim();
@@ -410,8 +413,12 @@ export default function AdminPage() {
                           <td style={{ fontWeight: 600 }}>{p.name}</td>
                           <td>
                             <input
+                              key={`${p.id}-${p.ppt_display_name ?? p.name}`}
                               type="text"
                               defaultValue={p.ppt_display_name ?? p.name}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') e.currentTarget.blur();
+                              }}
                               onBlur={async (e) => {
                                 const val = e.target.value.trim();
                                 if (val && val !== (p.ppt_display_name ?? '')) {
@@ -424,7 +431,7 @@ export default function AdminPage() {
                                 }
                               }}
                               style={{ width: 165, padding: '4px 7px', fontSize: 12.5 }}
-                              title="Edit full name shown in PPT footer"
+                              title="Edit full name shown in PPT footer (press Enter or click away to save)"
                             />
                           </td>
                           <td>{p.role}</td>

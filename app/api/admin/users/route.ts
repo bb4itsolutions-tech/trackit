@@ -114,6 +114,7 @@ export async function POST(req: NextRequest) {
     });
 
     if (profErr) {
+      await adminClient.auth.admin.deleteUser(created.user.id).catch(() => {});
       return NextResponse.json({ error: profErr.message }, { status: 400 });
     }
 

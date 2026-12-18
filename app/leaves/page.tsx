@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
 import { toLocalISO } from '@/lib/date';
@@ -21,18 +21,21 @@ export default function LeavesPage() {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const hasLoadedRef = useRef(false);
 
+  const profileId = profile?.id ?? null;
   const isLeadOrAdmin = profile?.role === 'Admin' || profile?.role === 'Lead';
 
   const loadLeaves = useCallback(async () => {
-    if (!profile) return;
-    setLoading(true);
+    if (!profileId) return;
+    if (!hasLoadedRef.current) setLoading(true);
     let query = supabase.from('leaves').select('*').order('leave_date', { ascending: false });
-    if (!isLeadOrAdmin) query = query.eq('user_id', profile.id);
+    if (!isLeadOrAdmin) query = query.eq('user_id', profileId);
     const { data } = await query;
     setLeaves((data ?? []) as LeaveRow[]);
+    hasLoadedRef.current = true;
     setLoading(false);
-  }, [profile, isLeadOrAdmin]);
+  }, [profileId, isLeadOrAdmin]);
 
   useEffect(() => {
     if (!profileLoading && !hasSession) router.push('/login');
@@ -48,7 +51,7 @@ export default function LeavesPage() {
     loadNames();
   }, []);
 
-  useEffect(() => { if (profile) loadLeaves(); }, [profile, loadLeaves]);
+  useEffect(() => { if (profileId) loadLeaves(); }, [profileId, loadLeaves]);
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();

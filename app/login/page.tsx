@@ -38,7 +38,7 @@ export default function LoginPage() {
     if (data.user) {
       const { data: prof, error: profErr } = await supabase
         .from('profiles')
-        .select('id')
+        .select('id, is_active')
         .eq('id', data.user.id)
         .maybeSingle();
       if (profErr) {
@@ -49,6 +49,12 @@ export default function LoginPage() {
       if (!prof) {
         setLoading(false);
         setError(`Signed in, but no profile row exists for user ${data.user.id}. Ask an Admin to add your row in Supabase profiles.`);
+        return;
+      }
+      if (prof.is_active === false) {
+        await supabase.auth.signOut();
+        setLoading(false);
+        setError('Your account has been deactivated. Contact an Admin.');
         return;
       }
     }

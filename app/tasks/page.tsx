@@ -34,6 +34,7 @@ export default function TasksPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const carriedOverKeyRef = useRef<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const isLeadOrAdmin = profile?.role === 'Admin' || profile?.role === 'Lead';
   const activeWeekStart = useMemo(() => getActiveReportingWeekStart(), []);
@@ -45,7 +46,7 @@ export default function TasksPage() {
 
   const loadData = useCallback(async () => {
     if (!profileId) return;
-    setLoading((prev) => (tasks.length === 0 && leaves.length === 0 ? true : prev));
+    if (!hasLoadedRef.current) setLoading(true);
     const [{ data: tData }, { data: lData }] = await Promise.all([
       supabase.from('tasks').select('*').eq('owner_id', profileId).order('task_date', { ascending: false }),
       supabase.from('leaves').select('*').eq('user_id', profileId).order('leave_date', { ascending: false }),
@@ -99,6 +100,7 @@ export default function TasksPage() {
               deliverable_title: t.deliverable_title,
               deliverable_detail: t.deliverable_detail,
               ppt_title: t.ppt_title ?? null,
+              show_in_ppt: t.show_in_ppt ?? true,
               task_date: d,
               hours: t.hours,
               status: t.status,
@@ -119,8 +121,9 @@ export default function TasksPage() {
 
     setTasks(loadedTasks);
     setLeaves(loadedLeaves);
+    hasLoadedRef.current = true;
     setLoading(false);
-  }, [profileId, activeWeekKey, activeWeekEndKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [profileId, activeWeekKey, activeWeekEndKey, activeWeekStart]);
 
   useEffect(() => {
     if (!profileLoading && !hasSession) router.push('/login');

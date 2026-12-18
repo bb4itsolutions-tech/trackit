@@ -97,6 +97,7 @@ export default function TaskForm({
   const [leaveForm, setLeaveForm] = useState(() => createEmptyLeave());
   const [saving, setSaving] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const [suggestHint, setSuggestHint] = useState('');
   const [error, setError] = useState('');
 
   const fullLeaveDates = useMemo(
@@ -122,6 +123,7 @@ export default function TaskForm({
       );
     }
     setError('');
+    setSuggestHint('');
   }, [editingTask, defaults, fullLeaveDates]);
 
   function handleDateChange(nextDate: string) {
@@ -205,12 +207,18 @@ export default function TaskForm({
       const targetDates = datesToCreate.length > 0 ? datesToCreate : [form.task_date];
 
       // Avoid duplicating if the same deliverable already exists on any of those dates
-      const { data: existingRows } = await supabase
+      let existingQuery = supabase
         .from('tasks')
         .select('task_date')
         .eq('owner_id', ownerId)
         .eq('deliverable_title', form.deliverable_title)
         .in('task_date', targetDates);
+      if (form.deliverable_id) {
+        existingQuery = existingQuery.eq('deliverable_id', form.deliverable_id);
+      } else {
+        existingQuery = existingQuery.is('deliverable_id', null);
+      }
+      const { data: existingRows } = await existingQuery;
 
       const existingSet = new Set((existingRows ?? []).map((r: any) => r.task_date));
       const rowsToInsert = targetDates
@@ -229,8 +237,11 @@ export default function TaskForm({
 
     if (saveErr) { setSaving(false); setError(saveErr.message); return; }
 
-    // Sync status & progress across all rows of this deliverable in the same week
+    // Sync deliverable metadata, status & progress across all rows of this deliverable in the same week
+    // (match the ORIGINAL deliverable key when editing so renaming does not split a week's rows)
     const targetOwnerId = editingTask ? editingTask.owner_id : ownerId;
+    const matchTitle = editingTask ? editingTask.deliverable_title : form.deliverable_title;
+    const matchDelivId = editingTask ? editingTask.deliverable_id : (form.deliverable_id || null);
     const [y, m, d] = form.task_date.split('-').map(Number);
     const taskWeekStart = startOfWeek(new Date(y, m - 1, d));
     const weekStartISO = toLocalISO(taskWeekStart);
@@ -239,6 +250,13 @@ export default function TaskForm({
     let syncQuery = supabase
       .from('tasks')
       .update({
+        account_id: form.account_id || null,
+        workstream_id: form.workstream_id || null,
+        deliverable_id: form.deliverable_id || null,
+        deliverable_title: form.deliverable_title,
+        deliverable_detail: form.deliverable_detail || null,
+        reviewer: form.reviewer || null,
+        planned_start_date: form.planned_start_date || null,
         status: finalStatus,
         percent_complete: finalPct,
         actual_end_date: finalActualEnd,
@@ -246,12 +264,12 @@ export default function TaskForm({
         show_in_ppt: form.show_in_ppt,
       })
       .eq('owner_id', targetOwnerId)
-      .eq('deliverable_title', form.deliverable_title)
+      .eq('deliverable_title', matchTitle)
       .gte('task_date', weekStartISO)
       .lte('task_date', weekEndISO);
 
-    if (form.deliverable_id) {
-      syncQuery = syncQuery.eq('deliverable_id', form.deliverable_id);
+    if (matchDelivId) {
+      syncQuery = syncQuery.eq('deliverable_id', matchDelivId);
     } else {
       syncQuery = syncQuery.is('deliverable_id', null);
     }
@@ -305,8 +323,9 @@ export default function TaskForm({
           deliverable_title: form.deliverable_title,
           deliverable_detail: form.deliverable_detail || null,
           ppt_title: form.ppt_title || null,
+          show_in_ppt: form.show_in_ppt,
           task_date: dayISO,
-          hours: form.hours,
+          hours: parsedHours,
           status: finalStatus,
           percent_complete: finalPct,
           planned_start_date: form.planned_start_date || null,
@@ -434,18 +453,34 @@ export default function TaskForm({
               disabled={suggesting || !form.deliverable_title.trim()}
               onClick={async () => {
                 setSuggesting(true);
+                setSuggestHint('');
                 try {
+                  const { data: { session } } = await supabase.auth.getSession();
+                  const wsName = workstreams.find((w) => w.id === form.workstream_id)?.name || '';
                   const res = await fetch('/api/ppt-suggest', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                      'Content-Type': 'application/json',
+                      ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                    },
                     body: JSON.stringify({
                       type: 'headline',
                       title: form.deliverable_title,
+                      detail: form.deliverable_detail,
+                      workstream: wsName,
+                      previousPptTitle: form.ppt_title || editingTask?.ppt_title || '',
                       status: form.status,
                     }),
                   });
                   const data = await res.json();
-                  if (res.ok && data.suggestion) update('ppt_title', data.suggestion);
+                  if (res.ok && data.suggestion) {
+                    update('ppt_title', data.suggestion);
+                    setSuggestHint(data.usedAi ? 'AI suggestion applied.' : 'Smart rule-based suggestion applied (configure GEMINI_API_KEY for AI).');
+                  } else {
+                    setSuggestHint(data.error || 'Could not generate suggestion.');
+                  }
+                } catch {
+                  setSuggestHint('Network error while generating suggestion.');
                 } finally {
                   setSuggesting(false);
                 }
@@ -457,9 +492,10 @@ export default function TaskForm({
         </div>
         <input
           value={form.ppt_title}
-          onChange={(e) => update('ppt_title', e.target.value)}
+          onChange={(e) => { update('ppt_title', e.target.value); setSuggestHint(''); }}
           placeholder="Leave blank to auto-format from the task title"
         />
+        {suggestHint && <div className="muted" style={{ fontSize: 11.5, marginTop: 3 }}>{suggestHint}</div>}
       </div>
 
       <div className="field">

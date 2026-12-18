@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
-import { toLocalISO } from '@/lib/date';
+import { addDays, formatWeekLabel, getActiveReportingWeekStart, startOfWeek, toLocalISO } from '@/lib/date';
 import { useProfile } from '@/lib/useProfile';
 import { AccountRow, LeaveRow, Profile, Task, WeeklyManualMetrics, Workstream } from '@/lib/types';
 import { formatPptHeadline } from '@/lib/pptFormat';
@@ -14,55 +14,41 @@ import {
   exportWeeklyHealthTracker,
   exportWeeklyUpdatePpt,
   exportWeeklyValueAddsPpt,
+  getPptWorkstreamName,
 } from '@/lib/exports';
-
-function startOfWeek(d: Date) {
-  const date = new Date(d);
-  const day = date.getDay();
-  const diff = date.getDate() - day + (day === 0 ? -6 : 1); // Monday start
-  date.setDate(diff);
-  date.setHours(0, 0, 0, 0);
-  return date;
-}
-
-function addDays(d: Date, days: number) {
-  const next = new Date(d);
-  next.setDate(next.getDate() + days);
-  return next;
-}
-
-function formatWeekLabel(weekStart: Date): string {
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const dd = String(weekStart.getDate()).padStart(2, '0');
-  const mon = months[weekStart.getMonth()];
-  const yyyy = weekStart.getFullYear();
-  return `Week of ${dd} ${mon} ${yyyy}`;
-}
 
 export default function DashboardPage() {
   const router = useRouter();
   const { profile, loading: profileLoading, hasSession, error: profileError } = useProfile();
-  const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date()));
+  const [weekStart, setWeekStart] = useState(() => getActiveReportingWeekStart());
   const [autoSelectedWeek, setAutoSelectedWeek] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [prevWeekTasks, setPrevWeekTasks] = useState<Task[]>([]);
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
   const [workstreams, setWorkstreams] = useState<Workstream[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [profiles, setProfiles] = useState<Pick<Profile, 'id' | 'name' | 'is_active' | 'tracker_id' | 'health_project_label' | 'ppt_display_name'>[]>([]);
-  const [metrics, setMetrics] = useState<WeeklyManualMetrics>(() => emptyMetrics(formatWeekLabel(startOfWeek(new Date()))));
+  const [metrics, setMetrics] = useState<WeeklyManualMetrics>(() => emptyMetrics(formatWeekLabel(getActiveReportingWeekStart())));
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState<string | null>(null);
   const [exportError, setExportError] = useState('');
+  const hasLoadedRef = useRef(false);
 
+  const profileId = profile?.id ?? null;
   const weekEnd = useMemo(() => addDays(weekStart, 4), [weekStart]);
   const weekLabel = useMemo(() => formatWeekLabel(weekStart), [weekStart]);
   const isLeadOrAdmin = profile?.role === 'Admin' || profile?.role === 'Lead';
 
   const load = useCallback(async () => {
-    setLoading(true);
-    const [{ data: t }, { data: lv }, { data: ws }, { data: acc }, { data: ppl }, { data: m }, { data: latestM }] = await Promise.all([
-      supabase.from('tasks').select('*').gte('task_date', toLocalISO(weekStart)).lte('task_date', toLocalISO(weekEnd)),
-      supabase.from('leaves').select('*').gte('leave_date', toLocalISO(weekStart)).lte('leave_date', toLocalISO(weekEnd)),
+    if (!hasLoadedRef.current) setLoading(true);
+    const currStartISO = toLocalISO(weekStart);
+    const currEndISO = toLocalISO(weekEnd);
+    const prevStartISO = toLocalISO(addDays(weekStart, -7));
+
+    const [{ data: t }, { data: prevT }, { data: lv }, { data: ws }, { data: acc }, { data: ppl }, { data: m }, { data: latestM }] = await Promise.all([
+      supabase.from('tasks').select('*').gte('task_date', currStartISO).lte('task_date', currEndISO),
+      supabase.from('tasks').select('*').gte('task_date', prevStartISO).lt('task_date', currStartISO).order('task_date', { ascending: false }),
+      supabase.from('leaves').select('*').gte('leave_date', currStartISO).lte('leave_date', currEndISO),
       supabase.from('workstreams').select('*'),
       supabase.from('accounts').select('*'),
       supabase.from('profiles').select('id, name, is_active, tracker_id, health_project_label, ppt_display_name'),
@@ -82,7 +68,7 @@ export default function DashboardPage() {
       if (latestTask?.task_date) {
         const [y, mo, d] = latestTask.task_date.split('-').map(Number);
         const latestWeekStart = startOfWeek(new Date(y, mo - 1, d));
-        if (toLocalISO(latestWeekStart) !== toLocalISO(weekStart)) {
+        if (toLocalISO(latestWeekStart) !== currStartISO) {
           setWeekStart(latestWeekStart);
           return;
         }
@@ -90,6 +76,7 @@ export default function DashboardPage() {
     }
 
     setTasks(weekTasks);
+    setPrevWeekTasks((prevT ?? []) as Task[]);
     setLeaves((lv ?? []) as LeaveRow[]);
     setWorkstreams((ws ?? []) as Workstream[]);
     setAccounts((acc ?? []) as AccountRow[]);
@@ -109,6 +96,7 @@ export default function DashboardPage() {
     } else {
       setMetrics(emptyMetrics(weekLabel));
     }
+    hasLoadedRef.current = true;
     setLoading(false);
   }, [weekStart, weekEnd, weekLabel, autoSelectedWeek]);
 
@@ -116,7 +104,27 @@ export default function DashboardPage() {
     if (!profileLoading && !hasSession) router.push('/login');
   }, [hasSession, profileLoading, router]);
 
-  useEffect(() => { if (profile) load(); }, [profile, load]);
+  useEffect(() => { if (profileId) load(); }, [profileId, load]);
+
+  // Combine current week's tasks with previous-week non-completed fallback for active resources
+  // who have not logged entries for the selected week yet (used by both PPT preview & PPT exports).
+  const pptEffectiveTasks = useMemo(() => {
+    const activeIdsWithCurrTasks = new Set(tasks.map((t) => t.owner_id));
+    const fallbackTasks: Task[] = [];
+    for (const p of profiles) {
+      if (p.is_active === false || activeIdsWithCurrTasks.has(p.id)) continue;
+      const seenDeliv = new Set<string>();
+      for (const pt of prevWeekTasks) {
+        if (pt.owner_id !== p.id || pt.status === 'Completed') continue;
+        const k = `${pt.deliverable_id ?? ''}::${pt.deliverable_title}`;
+        if (!seenDeliv.has(k)) {
+          seenDeliv.add(k);
+          fallbackTasks.push(pt);
+        }
+      }
+    }
+    return [...tasks, ...fallbackTasks];
+  }, [tasks, prevWeekTasks, profiles]);
 
   async function runExport(kind: 'daily' | 'health' | 'ppt' | 'valueadds' | 'leave') {
     setExporting(kind);
@@ -134,35 +142,7 @@ export default function DashboardPage() {
         exportTasks = (allT ?? []) as Task[];
         exportLeaves = (allL ?? []) as LeaveRow[];
       } else if (kind === 'ppt' || kind === 'valueadds') {
-        // If an active resource has not logged anything for the selected week yet,
-        // carry forward their non-completed tasks from the previous week into the PPT export.
-        const prevStartISO = toLocalISO(addDays(weekStart, -7));
-        const currStartISO = toLocalISO(weekStart);
-        const currEndISO = toLocalISO(weekEnd);
-        const { data: prevT } = await supabase
-          .from('tasks')
-          .select('*')
-          .gte('task_date', prevStartISO)
-          .lt('task_date', currStartISO)
-          .order('task_date', { ascending: false });
-
-        const activeIdsWithCurrTasks = new Set(
-          tasks.filter((t) => t.task_date >= currStartISO && t.task_date <= currEndISO).map((t) => t.owner_id)
-        );
-        const fallbackTasks: Task[] = [];
-        for (const p of profiles) {
-          if (p.is_active === false || activeIdsWithCurrTasks.has(p.id)) continue;
-          const seenDeliv = new Set<string>();
-          for (const pt of (prevT ?? []) as Task[]) {
-            if (pt.owner_id !== p.id || pt.status === 'Completed') continue;
-            const k = `${pt.deliverable_id ?? ''}::${pt.deliverable_title}`;
-            if (!seenDeliv.has(k)) {
-              seenDeliv.add(k);
-              fallbackTasks.push(pt);
-            }
-          }
-        }
-        exportTasks = [...tasks, ...fallbackTasks];
+        exportTasks = pptEffectiveTasks;
       }
       const ctx = {
         weekStartISO: toLocalISO(weekStart),
@@ -202,10 +182,10 @@ export default function DashboardPage() {
   const hoursByOwner: Record<string, number> = {};
   tasks.forEach((t) => { hoursByOwner[t.owner_id] = (hoursByOwner[t.owner_id] ?? 0) + Number(t.hours); });
 
-  // ---- PPT-style rollup: tasks grouped by workstream (deduplicated by deliverable), only where show_in_ppt = true ----
+  // ---- PPT-style rollup: matches PPT export (show_in_ppt = true + previous-week fallback) ----
   const pptWorkstreams = workstreams.filter((w) => w.show_in_ppt);
   const grouped = pptWorkstreams.map((w) => {
-    const wsTasks = tasks.filter((t) => t.workstream_id === w.id);
+    const wsTasks = pptEffectiveTasks.filter((t) => t.workstream_id === w.id && t.show_in_ppt !== false);
     const byDeliverable = new Map<string, Task>();
     for (const t of wsTasks) {
       const key = (t.deliverable_id || t.deliverable_title).trim();
@@ -221,10 +201,24 @@ export default function DashboardPage() {
     const unique = Array.from(byDeliverable.values());
     return {
       workstream: w,
-      inProgress: unique.filter((t) => t.status !== 'Completed'),
+      displayName: getPptWorkstreamName(w.name),
+      inProgress: unique.filter((t) => t.status === 'InProgress'),
+      blocked: unique.filter((t) => t.status === 'Blocked'),
       completed: unique.filter((t) => t.status === 'Completed'),
     };
-  }).filter((g) => g.inProgress.length + g.completed.length > 0);
+  }).filter((g) => g.inProgress.length + g.blocked.length + g.completed.length > 0);
+
+  // Distinct deliverable counts for the KPI card (rather than raw daily rows)
+  const distinctWeekDeliverables = new Map<string, Task>();
+  for (const t of tasks) {
+    const key = `${t.owner_id}::${t.deliverable_id ?? ''}::${t.deliverable_title}`;
+    const existing = distinctWeekDeliverables.get(key);
+    if (!existing || t.status === 'Completed' || (existing.status !== 'Completed' && t.task_date >= existing.task_date)) {
+      distinctWeekDeliverables.set(key, t);
+    }
+  }
+  const uniqueDeliverableList = Array.from(distinctWeekDeliverables.values());
+  const completedDeliverableCount = uniqueDeliverableList.filter((t) => t.status === 'Completed').length;
 
   const visibleProfiles = profiles.filter((p) => p.is_active !== false || (hoursByOwner[p.id] ?? 0) > 0);
   const totalHours = Object.values(hoursByOwner).reduce((a, b) => a + b, 0);
@@ -284,8 +278,8 @@ export default function DashboardPage() {
           <div className="label">Avg. utilization (of 40h)</div>
         </div>
         <div className="card stat">
-          <div className="num">{tasks.filter((t) => t.status === 'Completed').length}/{tasks.length}</div>
-          <div className="label">Tasks completed this week</div>
+          <div className="num">{completedDeliverableCount}/{uniqueDeliverableList.length}</div>
+          <div className="label">Deliverables completed this week</div>
         </div>
       </div>
 
@@ -321,7 +315,8 @@ export default function DashboardPage() {
         userId={profile.id}
         canEdit={isLeadOrAdmin}
         metrics={metrics}
-        tasks={tasks}
+        tasks={pptEffectiveTasks}
+        workstreams={workstreams}
         onSaved={setMetrics}
       />
 
@@ -359,13 +354,23 @@ export default function DashboardPage() {
           <p className="muted">No tasks tagged with a PPT-visible workstream this week yet.</p>
         ) : grouped.map((g) => (
           <div key={g.workstream.id} style={{ marginBottom: 16 }}>
-            <h3>{g.workstream.name}</h3>
+            <h3>{g.displayName}</h3>
             {g.inProgress.length > 0 && (
               <>
-                <div className="muted" style={{ fontWeight: 600, margin: '6px 0 2px' }}>In Progress</div>
+                <div className="muted" style={{ fontWeight: 600, margin: '6px 0 2px' }}>InProgress</div>
                 <ul style={{ margin: 0, paddingLeft: 18 }}>
                   {g.inProgress.map((t) => (
-                    <li key={t.id}>{formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} — {t.percent_complete}%</li>
+                    <li key={t.id}>{formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} - {t.percent_complete}%</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {g.blocked.length > 0 && (
+              <>
+                <div className="muted" style={{ fontWeight: 600, margin: '6px 0 2px', color: 'var(--red)' }}>Blocked</div>
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {g.blocked.map((t) => (
+                    <li key={t.id}>{formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} - {t.percent_complete}%</li>
                   ))}
                 </ul>
               </>

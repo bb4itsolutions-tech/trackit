@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
-import { Task, WeeklyManualMetrics } from '@/lib/types';
+import { Task, WeeklyManualMetrics, Workstream } from '@/lib/types';
 
 interface Props {
   weekLabel: string;
@@ -10,6 +10,7 @@ interface Props {
   canEdit: boolean;
   metrics: WeeklyManualMetrics;
   tasks?: Task[];
+  workstreams?: Workstream[];
   onSaved: (updated: WeeklyManualMetrics) => void;
 }
 
@@ -33,10 +34,11 @@ export function emptyMetrics(weekLabel: string): WeeklyManualMetrics {
   };
 }
 
-export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics, tasks = [], onSaved }: Props) {
+export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics, tasks = [], workstreams = [], onSaved }: Props) {
   const [form, setForm] = useState<WeeklyManualMetrics>(metrics);
   const [saving, setSaving] = useState(false);
   const [predicting, setPredicting] = useState(false);
+  const [predictHint, setPredictHint] = useState('');
   const [error, setError] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
 
@@ -44,6 +46,7 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
     setForm(metrics);
     setError('');
     setSavedMsg('');
+    setPredictHint('');
   }, [metrics]);
 
   function update<K extends keyof WeeklyManualMetrics>(key: K, val: WeeklyManualMetrics[K]) {
@@ -116,6 +119,7 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
           <div><span className="muted">Client MoMs (missed):</span> <strong>{form.client_moms} ({form.client_moms_missed})</strong></div>
           <div><span className="muted">Onsite MoMs (missed):</span> <strong>{form.onsite_moms} ({form.onsite_moms_missed})</strong></div>
           <div><span className="muted">Meetings (Client / Onsite):</span> <strong>{form.client_meetings} / {form.onsite_offshore_meetings}</strong></div>
+          <div style={{ gridColumn: '1 / -1' }}><span className="muted">Weekly ValueAdds:</span> <strong>{form.value_adds || 'NA'}</strong></div>
         </div>
       ) : (
         <form onSubmit={handleSave}>
@@ -197,9 +201,12 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
                 onClick={async () => {
                   setPredicting(true);
                   setError('');
+                  setPredictHint('');
                   try {
+                    const wsById = new Map(workstreams.map((w) => [w.id, w.name]));
                     const seen = new Map<string, Task>();
                     for (const t of tasks) {
+                      if (t.show_in_ppt === false) continue;
                       const k = `${t.deliverable_id ?? ''}::${t.deliverable_title}`;
                       const ex = seen.get(k);
                       if (!ex || t.status === 'Completed' || t.task_date >= ex.task_date) seen.set(k, t);
@@ -207,15 +214,32 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
                     const payload = Array.from(seen.values()).map((t) => ({
                       title: t.ppt_title || t.deliverable_title,
                       status: t.status,
+                      percent_complete: t.percent_complete,
+                      workstream: t.workstream_id ? wsById.get(t.workstream_id) ?? '' : '',
                       detail: t.deliverable_detail,
                     }));
+                    const { data: { session } } = await supabase.auth.getSession();
                     const res = await fetch('/api/ppt-suggest', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: {
+                        'Content-Type': 'application/json',
+                        ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                      },
                       body: JSON.stringify({ type: 'valueadds', tasks: payload }),
                     });
                     const data = await res.json();
-                    if (res.ok && data.suggestion) update('value_adds', data.suggestion);
+                    if (res.ok && data.suggestion) {
+                      update('value_adds', data.suggestion);
+                      setPredictHint(
+                        data.usedAi
+                          ? 'AI ValueAdds generated — review and click Save weekly metrics.'
+                          : 'Fallback ValueAdds used (configure GEMINI_API_KEY for AI prediction).'
+                      );
+                    } else {
+                      setError(data.error || 'Could not predict ValueAdds.');
+                    }
+                  } catch {
+                    setError('Network error while predicting ValueAdds.');
                   } finally {
                     setPredicting(false);
                   }
@@ -226,9 +250,10 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
             </div>
             <textarea
               value={form.value_adds ?? 'NA'}
-              onChange={(e) => update('value_adds', e.target.value)}
+              onChange={(e) => { update('value_adds', e.target.value); setPredictHint(''); }}
               placeholder="NA (or click Predict ValueAdds to generate from this week's tasks)"
             />
+            {predictHint && <div className="muted" style={{ fontSize: 11.5, marginTop: 3 }}>{predictHint}</div>}
           </div>
 
           {error && <p style={{ color: 'var(--red)', fontSize: 12.5, marginBottom: 10 }}>{error}</p>}
