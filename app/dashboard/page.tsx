@@ -98,7 +98,13 @@ export default function DashboardPage() {
       setMetrics(m as WeeklyManualMetrics);
     } else if (latestM) {
       const prev = latestM as WeeklyManualMetrics;
-      setMetrics({ ...prev, id: undefined, week_label: weekLabel });
+      setMetrics({
+        ...prev,
+        id: undefined,
+        week_label: weekLabel,
+        offshore_challenges: 'NA',
+        additional_comments: '',
+      });
     } else {
       setMetrics(emptyMetrics(weekLabel));
     }

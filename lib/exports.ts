@@ -542,12 +542,12 @@ function buildWorkstreamParagraphsXml(
 }
 
 function replaceShapeTextBody(slideXml: string, shapeName: string, newParagraphsXml: string): string {
-  // Match each <p:sp>...</p:sp> block individually so we never cross shape boundaries
+  // Match each <p:sp>...</p:sp> block individually and handle both <a:lstStyle/> and <a:lstStyle>...</a:lstStyle>
   return slideXml.replace(/<p:sp>[\s\S]*?<\/p:sp>/g, (spXml) => {
     const nameMatch = spXml.match(/<p:cNvPr[^>]*name="([^"]*)"/);
     if (!nameMatch || nameMatch[1] !== shapeName) return spXml;
     return spXml.replace(
-      /(<p:txBody>[\s\S]*?<a:lstStyle\/>)[\s\S]*?(<\/p:txBody>)/,
+      /(<p:txBody>[\s\S]*?<a:lstStyle(?:\/>|>[\s\S]*?<\/a:lstStyle>))[\s\S]*?(<\/p:txBody>)/,
       `$1${newParagraphsXml}$2`
     );
   });
