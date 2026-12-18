@@ -446,96 +446,108 @@ export async function exportWeeklyHealthTracker(ctx: ExportContext) {
   );
 }
 
-function formatWeekRangeBanner(startISO: string, endISO: string): string {
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const ord = (n: number) =>
-    n % 10 === 1 && n !== 11 ? `${n}st` : n % 10 === 2 && n !== 12 ? `${n}nd` : n % 10 === 3 && n !== 13 ? `${n}rd` : `${n}th`;
-  const [, sm, sd] = startISO.split('-').map(Number);
-  const [ey, em, ed] = endISO.split('-').map(Number);
-  return `${months[(sm || 1) - 1]} ${ord(sd || 1)} – ${months[(em || 1) - 1]} ${ord(ed || 1)}, ${ey || 2026}`;
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
 
-export async function exportWeeklyUpdatePpt(ctx: ExportContext) {
-  const PptxGenJS = (await import('pptxgenjs')).default;
-  const pptx = new PptxGenJS();
-  pptx.layout = 'LAYOUT_WIDE';
+function buildTitleParagraphXml(startISO: string, endISO: string): string {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const ordSuffix = (n: number) =>
+    n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th';
+  const [, sm, sd] = startISO.split('-').map(Number);
+  const [ey, em, ed] = endISO.split('-').map(Number);
+  const m1 = months[(sm || 1) - 1];
+  const m2 = months[(em || 1) - 1];
+  const d1 = sd || 1;
+  const d2 = ed || 1;
+  const rPrMain = `<a:rPr lang="en-US" sz="2800" b="1" dirty="0"><a:solidFill><a:srgbClr val="7C51A1"/></a:solidFill><a:latin typeface="Calibri" panose="020F0502020204030204" pitchFamily="34" charset="0"/></a:rPr>`;
+  const rPrSup = `<a:rPr lang="en-US" sz="2800" b="1" baseline="30000" dirty="0"><a:solidFill><a:srgbClr val="7C51A1"/></a:solidFill><a:latin typeface="Calibri" panose="020F0502020204030204" pitchFamily="34" charset="0"/></a:rPr>`;
+  return (
+    `<a:p><a:pPr algn="l"/>` +
+    `<a:r>${rPrMain}<a:t>${m1} ${d1}</a:t></a:r>` +
+    `<a:r>${rPrSup}<a:t>${ordSuffix(d1)}</a:t></a:r>` +
+    `<a:r>${rPrMain}<a:t> – ${m2} ${d2}</a:t></a:r>` +
+    `<a:r>${rPrSup}<a:t>${ordSuffix(d2)}</a:t></a:r>` +
+    `<a:r>${rPrMain}<a:t>, ${ey || 2026}</a:t></a:r>` +
+    `</a:p>`
+  );
+}
 
-  const DARK_PLUM = '272034';
-  const TEAL = '175B6A';
-  const VIOLET = '7C51A1';
-  const CHARCOAL = '252525';
-  const MUTED = '5A6275';
-  const LIGHT_BG = 'F7F8FC';
-  const BORDER = 'E3E6F0';
-  const FONT = 'Calibri';
+function buildWorkstreamParagraphsXml(
+  groups: { name: string; inProgress: Task[]; blocked: Task[]; completed: Task[] }[]
+): string {
+  if (groups.length === 0) {
+    return `<a:p><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="5A6275"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>No workstream updates logged for this week.</a:t></a:r></a:p>`;
+  }
+  const paras: string[] = [];
+  const latin = `<a:latin typeface="Calibri" panose="020F0502020204030204" pitchFamily="34" charset="0"/>`;
+  const headingRun = (txt: string, b = 1, sz = 1200, color = '000000') =>
+    `<a:r><a:rPr lang="en-US" sz="${sz}" b="${b}" dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill>${latin}</a:rPr><a:t>${escapeXml(txt)}</a:t></a:r>`;
+
+  groups.forEach((g, idx) => {
+    if (idx > 0) {
+      paras.push(`<a:p><a:endParaRPr lang="en-US" sz="800" dirty="0"/></a:p>`);
+    }
+    paras.push(`<a:p><a:pPr lvl="0" marL="0" indent="0"><a:buNone/></a:pPr>${headingRun(g.name, 1, 1300, '000000')}</a:p>`);
+
+    const addSection = (label: string, items: Task[], showPct: boolean) => {
+      if (items.length === 0) return;
+      paras.push(
+        `<a:p><a:pPr marL="228600" indent="-228600"><a:buFont typeface="Arial" pitchFamily="34" charset="0"/><a:buChar char="•"/></a:pPr>${headingRun(label, 1, 1200, '000000')}</a:p>`
+      );
+      items.forEach((t) => {
+        const headline = formatPptHeadline(t.deliverable_title, t.status, t.ppt_title);
+        const line = showPct ? `${headline} - ${t.percent_complete}%` : headline;
+        paras.push(
+          `<a:p><a:pPr lvl="1" marL="457200" indent="-228600"><a:buFont typeface="Courier New" pitchFamily="49" charset="0"/><a:buChar char="o"/></a:pPr>${headingRun(line, 0, 1150, '000000')}</a:p>`
+        );
+      });
+    };
+
+    addSection('InProgress', g.inProgress, true);
+    addSection('Blocked', g.blocked, true);
+    addSection('Completed', g.completed, false);
+  });
+  return paras.join('');
+}
+
+function replaceShapeTextBody(slideXml: string, shapeName: string, newParagraphsXml: string): string {
+  const spRegex = new RegExp(
+    `(<p:sp>[\\s\\S]*?<p:cNvPr[^>]*name="${shapeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>[\\s\\S]*?<p:txBody>[\\s\\S]*?<a:lstStyle\\/>)([\\s\\S]*?)(<\\/p:txBody>[\\s\\S]*?<\\/p:sp>)`
+  );
+  return slideXml.replace(spRegex, `$1${newParagraphsXml}$3`);
+}
+
+export async function buildDeckFromTemplate(
+  ctx: ExportContext,
+  kind: 'updates' | 'valueadds'
+): Promise<ArrayBuffer> {
+  const JSZip = (await import('jszip')).default;
+  const templatePath =
+    kind === 'updates'
+      ? '/templates/TGS Weekly Updates.pptx'
+      : '/templates/TGS Weekly ValueAdds.pptx';
+
+  let buf: ArrayBuffer | Uint8Array;
+  if (ctx.templateBuffer) {
+    buf = ctx.templateBuffer;
+  } else {
+    const res = await fetch(encodeURI(templatePath));
+    if (!res.ok) throw new Error(`Failed to load ${templatePath}`);
+    buf = await res.arrayBuffer();
+  }
+
+  const zip = await JSZip.loadAsync(buf);
 
   const includedProfiles = ctx.profiles.filter(
     (p) => p.is_active !== false || ctx.tasks.some((t) => t.owner_id === p.id)
   );
   const resourceListText = includedProfiles.map((p) => p.name).join(', ') || 'Team';
-  const weekBanner = formatWeekRangeBanner(ctx.weekStartISO, ctx.weekEndISO);
-
-  const totalHours = ctx.tasks.reduce((sum, t) => sum + Number(t.hours || 0), 0);
-  const avgUtil = includedProfiles.length ? ((totalHours / includedProfiles.length / 40) * 100).toFixed(0) : '0';
-
-  const statusColor =
-    ctx.metrics.overall_status === 'Green'
-      ? '16A34A'
-      : ctx.metrics.overall_status === 'Red'
-      ? 'B8433C'
-      : 'D97706';
-
-  // ---- Slide 1: Cover Slide (matching TGS – Weekly Deck) ----
-  const slide1 = pptx.addSlide();
-  slide1.background = { color: DARK_PLUM };
-  slide1.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 0.25, h: 7.5, fill: { color: TEAL } });
-  slide1.addText('TGS – Weekly Deck', {
-    x: 0.85,
-    y: 2.2,
-    w: 11.5,
-    h: 1.0,
-    fontSize: 40,
-    bold: true,
-    color: 'FFFFFF',
-    fontFace: FONT,
-  });
-  slide1.addText(weekBanner, {
-    x: 0.85,
-    y: 3.2,
-    w: 10,
-    h: 0.55,
-    fontSize: 20,
-    color: '74CEE2',
-    fontFace: FONT,
-  });
-  slide1.addShape(pptx.ShapeType.roundRect, {
-    x: 0.85,
-    y: 4.1,
-    w: 2.7,
-    h: 0.48,
-    fill: { color: statusColor },
-  });
-  slide1.addText(`Overall Status: ${ctx.metrics.overall_status}`, {
-    x: 0.85,
-    y: 4.1,
-    w: 2.7,
-    h: 0.48,
-    align: 'center',
-    valign: 'middle',
-    bold: true,
-    fontSize: 13,
-    color: 'FFFFFF',
-    fontFace: FONT,
-  });
-  slide1.addText(`Resources: ${resourceListText}`, {
-    x: 0.85,
-    y: 6.6,
-    w: 11.5,
-    h: 0.4,
-    fontSize: 12,
-    color: 'D3D8EE',
-    fontFace: FONT,
-  });
 
   // Group PPT-visible workstreams (deduplicated by deliverable)
   const pptWorkstreams = ctx.workstreams.filter((w) => w.show_in_ppt);
@@ -564,279 +576,101 @@ export async function exportWeeklyUpdatePpt(ctx: ExportContext) {
     })
     .filter((g) => g.inProgress.length + g.blocked.length + g.completed.length > 0);
 
-  const buildWorkstreamRichText = (g: (typeof grouped)[number]) => {
-    const runs: any[] = [
-      { text: `${g.name}\n`, options: { bold: true, fontSize: 14, color: TEAL, breakLine: true } },
-    ];
-    if (g.inProgress.length > 0) {
-      runs.push({ text: 'InProgress\n', options: { bold: true, fontSize: 11.5, color: VIOLET } });
-      g.inProgress.forEach((t) => {
-        runs.push({
-          text: `• ${formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} - ${t.percent_complete}%\n`,
-          options: { fontSize: 11, color: CHARCOAL },
-        });
-      });
-    }
-    if (g.blocked.length > 0) {
-      runs.push({ text: 'Blocked\n', options: { bold: true, fontSize: 11.5, color: 'B8433C' } });
-      g.blocked.forEach((t) => {
-        runs.push({
-          text: `• ${formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} - ${t.percent_complete}%\n`,
-          options: { fontSize: 11, color: CHARCOAL },
-        });
-      });
-    }
-    if (g.completed.length > 0) {
-      runs.push({ text: 'Completed\n', options: { bold: true, fontSize: 11.5, color: '16A34A' } });
-      g.completed.forEach((t) => {
-        runs.push({
-          text: `• ${formatPptHeadline(t.deliverable_title, 'Completed', t.ppt_title)}\n`,
-          options: { fontSize: 11, color: CHARCOAL },
-        });
-      });
-    }
-    runs.push({ text: '\n', options: { fontSize: 6 } });
-    return runs;
-  };
+  // Split workstreams cleanly between Left (TextBox 27) and Right (TextBox 31)
+  const splitIdx = Math.ceil(grouped.length * 0.65);
+  const leftGroups = grouped.slice(0, splitIdx);
+  const rightGroups = grouped.slice(splitIdx);
 
-  // ---- Slide 2: Main Weekly Update Slide (matching TGS Weekly Updates.pptx slide 2) ----
-  const slide2 = pptx.addSlide();
-  slide2.background = { color: 'FFFFFF' };
+  // Clone slide2.xml & slide2.xml.rels as a new slide inserted right after Slide 1
+  const slideFiles = Object.keys(zip.files).filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k));
+  const maxSlideNum = Math.max(...slideFiles.map((k) => parseInt(k.match(/\d+/)![0], 10)));
+  const newSlideNum = maxSlideNum + 1;
 
-  // Top dark plum banner
-  slide2.addShape(pptx.ShapeType.rect, { x: 0.27, y: 0.22, w: 12.79, h: 0.65, fill: { color: DARK_PLUM } });
-  slide2.addText(weekBanner, {
-    x: 0.45,
-    y: 0.22,
-    w: 8.5,
-    h: 0.65,
-    fontSize: 20,
-    bold: true,
-    color: 'FFFFFF',
-    valign: 'middle',
-    fontFace: FONT,
-  });
-  slide2.addText('TGS Weekly Updates', {
-    x: 9.2,
-    y: 0.22,
-    w: 3.6,
-    h: 0.65,
-    fontSize: 12,
-    color: '74CEE2',
-    align: 'right',
-    valign: 'middle',
-    fontFace: FONT,
-  });
+  let slideXml = await zip.file('ppt/slides/slide2.xml')!.async('string');
+  const slideRelsXml = await zip.file('ppt/slides/_rels/slide2.xml.rels')!.async('string');
 
-  // Left column: Work Status
-  slide2.addText('Work Status', {
-    x: 0.45,
-    y: 1.0,
-    w: 6.0,
-    h: 0.35,
-    fontSize: 15,
-    bold: true,
-    color: DARK_PLUM,
-    fontFace: FONT,
-  });
-  slide2.addShape(pptx.ShapeType.line, {
-    x: 0.45,
-    y: 1.36,
-    w: 6.0,
-    h: 0,
-    line: { color: TEAL, width: 1.5 },
-  });
+  const latin = `<a:latin typeface="Calibri" panose="020F0502020204030204" pitchFamily="34" charset="0"/>`;
 
-  const leftGroups = grouped.slice(0, Math.ceil(grouped.length / 2));
-  const rightGroups = grouped.slice(Math.ceil(grouped.length / 2));
+  // Update Week Title, Workstreams, and Resources footer
+  slideXml = replaceShapeTextBody(slideXml, 'Title 20', buildTitleParagraphXml(ctx.weekStartISO, ctx.weekEndISO));
+  slideXml = replaceShapeTextBody(slideXml, 'TextBox 27', buildWorkstreamParagraphsXml(leftGroups));
+  slideXml = replaceShapeTextBody(slideXml, 'TextBox 31', buildWorkstreamParagraphsXml(rightGroups));
 
-  const leftRuns = leftGroups.length
-    ? leftGroups.flatMap(buildWorkstreamRichText)
-    : [{ text: 'No workstream updates logged for this week.', options: { fontSize: 11.5, color: MUTED } }];
+  const resShapeName = kind === 'updates' ? 'Rectangle 25' : 'Rectangle 3';
+  const resPara = `<a:p><a:pPr algn="r"/><a:r><a:rPr lang="en-US" sz="1000" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>${latin}</a:rPr><a:t>Resources: ${escapeXml(resourceListText)}</a:t></a:r></a:p>`;
+  slideXml = replaceShapeTextBody(slideXml, resShapeName, resPara);
 
-  slide2.addText(leftRuns, {
-    x: 0.45,
-    y: 1.45,
-    w: 6.0,
-    h: 5.45,
-    valign: 'top',
-    fontFace: FONT,
-  });
+  if (kind === 'updates') {
+    const statusHighlight =
+      ctx.metrics.overall_status === 'Green'
+        ? '00FF00'
+        : ctx.metrics.overall_status === 'Red'
+        ? 'FF4D4D'
+        : 'FFC000';
+    const overallPara =
+      `<a:p><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="252525"/></a:solidFill>${latin}</a:rPr><a:t>Overall status is in “</a:t></a:r>` +
+      `<a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:highlight><a:srgbClr val="${statusHighlight}"/></a:highlight>${latin}</a:rPr><a:t>${escapeXml(ctx.metrics.overall_status)}</a:t></a:r>` +
+      `<a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="252525"/></a:solidFill>${latin}</a:rPr><a:t>” as the planned items are completed and delivered, all activities are moving ahead as planned.</a:t></a:r></a:p>`;
+    slideXml = replaceShapeTextBody(slideXml, 'TextBox 29', overallPara);
 
-  // Right column top: remaining workstreams
-  let rightCursorY = 1.05;
-  if (rightGroups.length > 0) {
-    const rightRuns = rightGroups.flatMap(buildWorkstreamRichText);
-    const rightHeight = Math.min(3.15, Math.max(1.5, rightGroups.length * 1.45));
-    slide2.addText(rightRuns, {
-      x: 6.75,
-      y: rightCursorY,
-      w: 6.1,
-      h: rightHeight,
-      valign: 'top',
-      fontFace: FONT,
-    });
-    rightCursorY += rightHeight + 0.12;
+    const depText = ctx.metrics.offshore_challenges?.trim() || 'NA';
+    const depPara =
+      `<a:p><a:r><a:rPr lang="en-US" sz="1400" b="1" dirty="0"><a:solidFill><a:srgbClr val="175B6A"/></a:solidFill>${latin}</a:rPr><a:t>Dependency / Risk / Blockers</a:t></a:r></a:p>` +
+      `<a:p><a:pPr marL="228600"/><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="252525"/></a:solidFill>${latin}</a:rPr><a:t>${escapeXml(depText)}</a:t></a:r></a:p>`;
+    slideXml = replaceShapeTextBody(slideXml, 'Rectangle 21', depPara);
+  } else {
+    const valLines = (ctx.metrics.additional_comments?.trim() || 'NA').split(/\r?\n/).filter(Boolean);
+    const valParas = valLines
+      .map(
+        (line) =>
+          `<a:p><a:pPr marL="228600" indent="-228600"><a:buFont typeface="Courier New" pitchFamily="49" charset="0"/><a:buChar char="o"/></a:pPr><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>${latin}</a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
+      )
+      .join('');
+    slideXml = replaceShapeTextBody(slideXml, 'Rectangle 28', valParas);
   }
 
-  // Right column: Overall Status box
-  slide2.addShape(pptx.ShapeType.rect, {
-    x: 6.75,
-    y: rightCursorY,
-    w: 6.1,
-    h: 1.3,
-    fill: { color: LIGHT_BG },
-    line: { color: BORDER, width: 1 },
-  });
-  slide2.addShape(pptx.ShapeType.ellipse, {
-    x: 6.95,
-    y: rightCursorY + 0.14,
-    w: 0.18,
-    h: 0.18,
-    fill: { color: statusColor },
-  });
-  slide2.addText('Overall Status', {
-    x: 7.2,
-    y: rightCursorY + 0.08,
-    w: 4.5,
-    h: 0.3,
-    fontSize: 13,
-    bold: true,
-    color: DARK_PLUM,
-    fontFace: FONT,
-  });
-  const statusNarrative =
-    ctx.metrics.additional_comments?.trim() ||
-    `Overall status is "${ctx.metrics.overall_status}" — all planned activities are progressing as expected.`;
-  slide2.addText(statusNarrative, {
-    x: 6.95,
-    y: rightCursorY + 0.42,
-    w: 5.7,
-    h: 0.8,
-    fontSize: 11,
-    color: CHARCOAL,
-    valign: 'top',
-    fontFace: FONT,
-  });
-  rightCursorY += 1.45;
+  zip.file(`ppt/slides/slide${newSlideNum}.xml`, slideXml);
+  zip.file(`ppt/slides/_rels/slide${newSlideNum}.xml.rels`, slideRelsXml);
 
-  // Right column: Dependency / Risk / Blockers box
-  slide2.addShape(pptx.ShapeType.rect, {
-    x: 6.75,
-    y: rightCursorY,
-    w: 6.1,
-    h: Math.max(1.0, 6.85 - rightCursorY),
-    fill: { color: LIGHT_BG },
-    line: { color: BORDER, width: 1 },
-  });
-  slide2.addText('Dependency / Risk / Blockers', {
-    x: 6.95,
-    y: rightCursorY + 0.1,
-    w: 5.7,
-    h: 0.3,
-    fontSize: 13,
-    bold: true,
-    color: DARK_PLUM,
-    fontFace: FONT,
-  });
-  slide2.addText(ctx.metrics.offshore_challenges || 'NA', {
-    x: 6.95,
-    y: rightCursorY + 0.44,
-    w: 5.7,
-    h: 0.8,
-    fontSize: 11,
-    color: CHARCOAL,
-    valign: 'top',
-    fontFace: FONT,
-  });
+  // Register new slide in [Content_Types].xml
+  let contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+  const overrideTag = `<Override PartName="/ppt/slides/slide${newSlideNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`;
+  contentTypes = contentTypes.replace('</Types>', `${overrideTag}</Types>`);
+  zip.file('[Content_Types].xml', contentTypes);
 
-  // Footer: Active Resources
-  slide2.addText(`Resources: ${resourceListText}`, {
-    x: 0.45,
-    y: 7.05,
-    w: 12.4,
-    h: 0.3,
-    fontSize: 10.5,
-    color: MUTED,
-    align: 'right',
-    fontFace: FONT,
-  });
+  // Register relationship in ppt/_rels/presentation.xml.rels
+  let presRels = await zip.file('ppt/_rels/presentation.xml.rels')!.async('string');
+  const rIds = [...presRels.matchAll(/Id="rId(\d+)"/g)].map((m) => parseInt(m[1], 10));
+  const newRId = `rId${(rIds.length ? Math.max(...rIds) : 100) + 1}`;
+  const relTag = `<Relationship Id="${newRId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${newSlideNum}.xml"/>`;
+  presRels = presRels.replace('</Relationships>', `${relTag}</Relationships>`);
+  zip.file('ppt/_rels/presentation.xml.rels', presRels);
 
-  // ---- Slide 3: Weekly Health & Resource Utilization ----
-  const healthSlide = pptx.addSlide();
-  healthSlide.background = { color: 'FFFFFF' };
-  healthSlide.addShape(pptx.ShapeType.rect, { x: 0.27, y: 0.22, w: 12.79, h: 0.65, fill: { color: DARK_PLUM } });
-  healthSlide.addText(`Weekly Health & Resource Utilization — ${weekBanner}`, {
-    x: 0.45,
-    y: 0.22,
-    w: 12.2,
-    h: 0.65,
-    fontSize: 18,
-    bold: true,
-    color: 'FFFFFF',
-    valign: 'middle',
-    fontFace: FONT,
-  });
+  // Insert new slide right after Slide 1 in ppt/presentation.xml so previous weeks shift to 3..N
+  let presXml = await zip.file('ppt/presentation.xml')!.async('string');
+  const sldIds = [...presXml.matchAll(/<p:sldId id="(\d+)"/g)].map((m) => parseInt(m[1], 10));
+  const newSldId = (sldIds.length ? Math.max(...sldIds) : 2142533000) + 1;
+  const newSldTag = `<p:sldId id="${newSldId}" r:id="${newRId}"/>`;
+  presXml = presXml.replace(/(<p:sldIdLst><p:sldId [^/]+\/>)/, `$1${newSldTag}`);
+  zip.file('ppt/presentation.xml', presXml);
 
-  const tableRows: any[][] = [
-    [
-      { text: 'Resource', options: { bold: true, color: 'FFFFFF', fill: { color: DARK_PLUM } } },
-      { text: 'Deliverables', options: { bold: true, color: 'FFFFFF', fill: { color: DARK_PLUM } } },
-      { text: 'Hours', options: { bold: true, color: 'FFFFFF', fill: { color: DARK_PLUM } } },
-      { text: 'Utilization', options: { bold: true, color: 'FFFFFF', fill: { color: DARK_PLUM } } },
-    ],
-  ];
-  includedProfiles.forEach((p) => {
-    const owned = ctx.tasks.filter((t) => t.owner_id === p.id);
-    const hrs = owned.reduce((s, t) => s + Number(t.hours || 0), 0);
-    const ids = Array.from(new Set(owned.map((t) => t.deliverable_id).filter(Boolean))).join(', ') || 'NA';
-    const util = ((hrs / 40) * 100).toFixed(0);
-    tableRows.push([p.name, ids, `${hrs}`, `${util}%`]);
-  });
-  healthSlide.addTable(tableRows, {
-    x: 0.45,
-    y: 1.1,
-    w: 7.5,
-    fontSize: 11,
-    fontFace: FONT,
-    border: { type: 'solid', color: BORDER, pt: 1 },
-  });
+  return zip.generateAsync({ type: 'arraybuffer' });
+}
 
-  healthSlide.addShape(pptx.ShapeType.rect, {
-    x: 8.2,
-    y: 1.1,
-    w: 4.85,
-    h: 3.8,
-    fill: { color: LIGHT_BG },
-    line: { color: BORDER, width: 1 },
-  });
-  const kpiText = [
-    `Avg Utilization: ${avgUtil}% (${totalHours}h total)`,
-    `Client Deliverables: ${ctx.metrics.client_deliverables}`,
-    `Client Errors: ${ctx.metrics.client_errors}  |  Internal Errors: ${ctx.metrics.internal_errors}`,
-    `Escalations: ${ctx.metrics.escalations}`,
-    `Client MoMs: ${ctx.metrics.client_moms} (Missed: ${ctx.metrics.client_moms_missed})`,
-    `Onsite MoMs: ${ctx.metrics.onsite_moms} (Missed: ${ctx.metrics.onsite_moms_missed})`,
-    `Meetings — Client: ${ctx.metrics.client_meetings}  |  Onsite-Offshore: ${ctx.metrics.onsite_offshore_meetings}`,
-  ].join('\n\n');
+export async function exportWeeklyUpdatePpt(ctx: ExportContext) {
+  const buffer = await buildDeckFromTemplate(ctx, 'updates');
+  downloadBlob(
+    new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }),
+    'TGS Weekly Updates.pptx'
+  );
+}
 
-  healthSlide.addText(kpiText, {
-    x: 8.4,
-    y: 1.25,
-    w: 4.45,
-    h: 3.5,
-    fontSize: 11.5,
-    color: CHARCOAL,
-    valign: 'top',
-    fontFace: FONT,
-  });
-
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const [ey, em, ed] = ctx.weekEndISO.split('-').map(Number);
-  const dd = String(ed || 1).padStart(2, '0');
-  const mon = months[(em || 12) - 1];
-  const blob = (await pptx.write({ outputType: 'blob' })) as Blob;
-  downloadBlob(blob, `TGS_Weekly_Updates_${dd}${mon}${ey || 2026}.pptx`);
+export async function exportWeeklyValueAddsPpt(ctx: ExportContext) {
+  const buffer = await buildDeckFromTemplate(ctx, 'valueadds');
+  downloadBlob(
+    new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }),
+    'TGS Weekly ValueAdds.pptx'
+  );
 }
 
 export async function exportLeaveTracker(ctx: ExportContext) {

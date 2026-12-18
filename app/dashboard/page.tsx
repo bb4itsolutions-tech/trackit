@@ -13,6 +13,7 @@ import {
   exportLeaveTracker,
   exportWeeklyHealthTracker,
   exportWeeklyUpdatePpt,
+  exportWeeklyValueAddsPpt,
 } from '@/lib/exports';
 
 function startOfWeek(d: Date) {
@@ -110,7 +111,7 @@ export default function DashboardPage() {
 
   useEffect(() => { if (profile) load(); }, [profile, load]);
 
-  async function runExport(kind: 'daily' | 'health' | 'ppt' | 'leave') {
+  async function runExport(kind: 'daily' | 'health' | 'ppt' | 'valueadds' | 'leave') {
     setExporting(kind);
     setExportError('');
     try {
@@ -140,6 +141,7 @@ export default function DashboardPage() {
       if (kind === 'daily') await exportDailyStatusTracker(ctx);
       if (kind === 'health') await exportWeeklyHealthTracker(ctx);
       if (kind === 'ppt') await exportWeeklyUpdatePpt(ctx);
+      if (kind === 'valueadds') await exportWeeklyValueAddsPpt(ctx);
       if (kind === 'leave') await exportLeaveTracker(ctx);
     } catch (err: any) {
       setExportError(err?.message || 'Export failed');
@@ -222,7 +224,10 @@ export default function DashboardPage() {
               {exporting === 'health' ? 'Generating…' : 'Health Tracker (.xlsx)'}
             </button>
             <button className="primary" disabled={loading || exporting !== null} onClick={() => runExport('ppt')}>
-              {exporting === 'ppt' ? 'Generating…' : 'Weekly PPT (.pptx)'}
+              {exporting === 'ppt' ? 'Generating…' : 'Weekly Updates (.pptx)'}
+            </button>
+            <button className="primary" disabled={loading || exporting !== null} onClick={() => runExport('valueadds')}>
+              {exporting === 'valueadds' ? 'Generating…' : 'Weekly ValueAdds (.pptx)'}
             </button>
             <button className="primary" disabled={loading || exporting !== null} onClick={() => runExport('leave')}>
               {exporting === 'leave' ? 'Generating…' : 'Leave Tracker (.xlsx)'}
