@@ -8,7 +8,13 @@ export interface ExportContext {
   weekLabel: string;
   tasks: Task[];
   leaves?: LeaveRow[];
-  profiles: { id: string; name: string }[];
+  profiles: {
+    id: string;
+    name: string;
+    is_active?: boolean;
+    tracker_id?: string | null;
+    health_project_label?: string | null;
+  }[];
   workstreams: Workstream[];
   accounts: AccountRow[];
   metrics: WeeklyManualMetrics;
@@ -84,6 +90,9 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
   }
 
   const profileMap = new Map(ctx.profiles.map((p) => [p.id, p.name]));
+  const trackerIdByUserId = new Map(
+    ctx.profiles.map((p) => [p.id, p.tracker_id || RESOURCE_TRACKER_IDS[p.name] || `${p.name}_2026`])
+  );
   const accMap = new Map(ctx.accounts.map((a) => [a.id, a]));
   const wsMap = new Map(ctx.workstreams.map((w) => [w.id, w.name]));
 
@@ -119,7 +128,7 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
     if (sheetName !== 'Dec-2026' && y === 2026) continue;
 
     const ownerName = profileMap.get(t.owner_id) ?? 'Unknown';
-    const trackerId = RESOURCE_TRACKER_IDS[ownerName] ?? `${ownerName}_2026`;
+    const trackerId = trackerIdByUserId.get(t.owner_id) ?? RESOURCE_TRACKER_IDS[ownerName] ?? `${ownerName}_2026`;
     const acc = t.account_id ? accMap.get(t.account_id) : undefined;
     const accountName = acc?.name ?? '';
     const projectName = acc?.project ?? (t.workstream_id ? wsMap.get(t.workstream_id) ?? '' : '');
@@ -158,7 +167,7 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
     if (y < 2026 || (sheetName !== 'Dec-2026' && y === 2026)) continue;
 
     const ownerName = profileMap.get(l.user_id) ?? 'Unknown';
-    const trackerId = RESOURCE_TRACKER_IDS[ownerName] ?? `${ownerName}_2026`;
+    const trackerId = trackerIdByUserId.get(l.user_id) ?? RESOURCE_TRACKER_IDS[ownerName] ?? `${ownerName}_2026`;
     const defAcc = ownerDefaultAcc.get(l.user_id);
 
     addEntry(sheetName, {
@@ -283,13 +292,6 @@ export async function exportDailyStatusTracker(ctx: ExportContext) {
   );
 }
 
-const HEALTH_RESOURCE_ROWS: { row: number; ownerName: string; projectLabel: string }[] = [
-  { row: 7, ownerName: 'Basha', projectLabel: 'TGS_Basha_NES25' },
-  { row: 8, ownerName: 'Varshini', projectLabel: 'TGS_Srivarshini' },
-  { row: 9, ownerName: 'Siva', projectLabel: 'TGS_Sivanarayana_Jamapala' },
-  { row: 10, ownerName: 'Harshath', projectLabel: 'Harshath-GIS' },
-];
-
 function formatOrdinalDayMonth(isoDate: string): string {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const [, m, d] = isoDate.split('-').map(Number);
@@ -329,26 +331,82 @@ export async function buildWeeklyHealthWorkbook(ctx: ExportContext) {
   r5.getCell(11).value = ctx.metrics.client_meetings;
   r5.getCell(12).value = ctx.metrics.onsite_offshore_meetings;
 
-  // Resource rows 7..10
-  const profileByName = new Map(ctx.profiles.map((p) => [p.name.toLowerCase(), p.id]));
+  // Dynamic resource rows starting at row 7:
+  // Include all active resources, plus any inactive resource that actually logged tasks in this exported week.
   const profileNameById = new Map(ctx.profiles.map((p) => [p.id, p.name]));
+  const fallbackLabels: Record<string, string> = {
+    Basha: 'TGS_Basha_NES25',
+    Varshini: 'TGS_Srivarshini',
+    Siva: 'TGS_Sivanarayana_Jamapala',
+    Harshath: 'Harshath-GIS',
+  };
+  const includedProfiles = ctx.profiles.filter(
+    (p) => p.is_active !== false || ctx.tasks.some((t) => t.owner_id === p.id)
+  );
+  const resCount = Math.max(1, includedProfiles.length);
+  const templateResCount = 4; // Template has rows 7..10, Offshore Challenges at 11, Additional Comments at 12
 
-  for (const cfg of HEALTH_RESOURCE_ROWS) {
-    const ownerId = profileByName.get(cfg.ownerName.toLowerCase());
-    const owned = ownerId ? ctx.tasks.filter((t) => t.owner_id === ownerId) : [];
+  // Unmerge dynamic area (rows 7..12) before adjusting row count
+  for (let r = 7; r <= 12; r++) {
+    ['B' + r + ':E' + r, 'F' + r + ':I' + r, 'J' + r + ':L' + r, 'B' + r + ':L' + r].forEach((rng) => {
+      try { ws.unMergeCells(rng); } catch {}
+    });
+  }
+  try { ws.unMergeCells('A7:A10'); } catch {}
+
+  if (resCount < templateResCount) {
+    ws.spliceRows(7 + resCount, templateResCount - resCount);
+  } else if (resCount > templateResCount) {
+    const extra = resCount - templateResCount;
+    for (let i = 0; i < extra; i++) {
+      ws.spliceRows(11, 0, []);
+    }
+  }
+
+  const lastResRow = 6 + resCount;
+  const challengesRow = lastResRow + 1;
+  const commentsRow = lastResRow + 2;
+
+  // Update utilization formulas in B5:D5 to average across all included resource rows
+  const avgFormula = `AVERAGE(J7:J${lastResRow})/40`;
+  [2, 3, 4].forEach((colIdx) => {
+    r5.getCell(colIdx).value = { formula: avgFormula };
+  });
+
+  // Merge A7:A{lastResRow} for "Last weeks deliverables" and populate resource rows
+  if (resCount > 1) {
+    ws.mergeCells(`A7:A${lastResRow}`);
+  }
+  const templateRow7 = ws.getRow(7);
+  includedProfiles.forEach((p, idx) => {
+    const rNum = 7 + idx;
+    const row = ws.getRow(rNum);
+    const owned = ctx.tasks.filter((t) => t.owner_id === p.id);
     const hrs = owned.reduce((sum, t) => sum + Number(t.hours || 0), 0);
     const ids = Array.from(new Set(owned.map((t) => t.deliverable_id).filter(Boolean))).join(', ');
 
-    const row = ws.getRow(cfg.row);
-    row.getCell(2).value = cfg.projectLabel;
+    if (idx > 0) {
+      for (let c = 1; c <= 12; c++) {
+        row.getCell(c).style = { ...templateRow7.getCell(c).style };
+      }
+      row.height = templateRow7.height;
+    }
+
+    row.getCell(1).value = 'Last weeks deliverables';
+    row.getCell(2).value = p.health_project_label || fallbackLabels[p.name] || `TGS_${p.name}`;
     row.getCell(6).value = ids || 'NA';
     row.getCell(10).value = hrs;
-  }
 
-  // Row 11: Offshore Challenges
-  ws.getRow(11).getCell(2).value = ctx.metrics.offshore_challenges || 'NA';
+    ws.mergeCells(`B${rNum}:E${rNum}`);
+    ws.mergeCells(`F${rNum}:I${rNum}`);
+    ws.mergeCells(`J${rNum}:L${rNum}`);
+  });
 
-  // Row 12: Additional Comments (Holidays / Planned Leaves / Unplanned Leaves)
+  // Offshore Challenges & Additional Comments
+  ws.getRow(challengesRow).getCell(1).value = 'Offshore Challenges';
+  ws.getRow(challengesRow).getCell(2).value = ctx.metrics.offshore_challenges || 'NA';
+  ws.mergeCells(`B${challengesRow}:L${challengesRow}`);
+
   const weekLeaves = ctx.leaves ?? [];
   const holidays = weekLeaves
     .filter((l) => l.leave_type === 'Holiday')
@@ -368,7 +426,9 @@ export async function buildWeeklyHealthWorkbook(ctx: ExportContext) {
   if (ctx.metrics.additional_comments && ctx.metrics.additional_comments.trim()) {
     commentLines.push(ctx.metrics.additional_comments.trim());
   }
-  ws.getRow(12).getCell(2).value = commentLines.join('\n');
+  ws.getRow(commentsRow).getCell(1).value = 'Additional Comments';
+  ws.getRow(commentsRow).getCell(2).value = commentLines.join('\n');
+  ws.mergeCells(`B${commentsRow}:L${commentsRow}`);
 
   return wb;
 }
@@ -614,6 +674,9 @@ export async function exportLeaveTracker(ctx: ExportContext) {
   const ws = wb.addWorksheet('Leave Tracker');
 
   const profileMap = new Map(ctx.profiles.map((p) => [p.id, p.name]));
+  const trackerIdByUserId = new Map(
+    ctx.profiles.map((p) => [p.id, p.tracker_id || RESOURCE_TRACKER_IDS[p.name] || `${p.name}_2026`])
+  );
 
   ws.columns = [
     { header: 'Resource', key: 'resource', width: 20 },

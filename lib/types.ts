@@ -5,6 +5,12 @@ export interface Profile {
   name: string;
   role: Role;
   team: string;
+  is_active?: boolean;
+  tracker_id?: string | null;
+  health_project_label?: string | null;
+  default_account_id?: string | null;
+  default_workstream_id?: string | null;
+  default_reviewer?: string | null;
 }
 
 export interface Workstream {

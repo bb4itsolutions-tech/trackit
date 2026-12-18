@@ -44,7 +44,7 @@ export function useProfile() {
 
       const { data, error: profileErr } = await supabase
         .from('profiles')
-        .select('id, name, role, team')
+        .select('id, name, role, team, is_active, tracker_id, health_project_label, default_account_id, default_workstream_id, default_reviewer')
         .eq('id', session.user.id)
         .maybeSingle();
 
@@ -55,6 +55,13 @@ export function useProfile() {
       } else if (!data) {
         setProfile(null);
         setError(`No profile row found for user ${session.user.id}. Ask an Admin to add your row in the profiles table.`);
+      } else if ((data as Profile).is_active === false) {
+        await supabase.auth.signOut();
+        if (!mounted) return;
+        setProfile(null);
+        setHasSession(false);
+        setUserId(null);
+        setError('Your account has been deactivated. Contact an Admin.');
       } else {
         setProfile((prev) => {
           const next = data as Profile;

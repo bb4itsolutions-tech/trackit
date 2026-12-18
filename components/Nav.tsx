@@ -20,7 +20,7 @@ export default function Nav() {
     { href: '/dashboard', label: 'Dashboard' },
     { href: '/tasks', label: 'Tasks' },
     { href: '/leaves', label: 'Leave' },
-    ...(isLeadOrAdmin ? [{ href: '/admin/workstreams', label: 'Workstreams (admin)' }] : []),
+    ...(isLeadOrAdmin ? [{ href: '/admin/workstreams', label: 'Admin' }] : []),
   ];
 
   return (

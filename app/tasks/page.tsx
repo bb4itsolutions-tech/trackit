@@ -236,9 +236,9 @@ export default function TasksPage() {
               accounts={accounts}
               workstreams={workstreams}
               leaves={leaves}
-              defaultAccountId={tasks[0]?.account_id ?? ''}
-              defaultWorkstreamId={tasks[0]?.workstream_id ?? ''}
-              defaultReviewer={tasks[0]?.reviewer ?? ''}
+              defaultAccountId={tasks[0]?.account_id ?? profile.default_account_id ?? ''}
+              defaultWorkstreamId={tasks[0]?.workstream_id ?? profile.default_workstream_id ?? ''}
+              defaultReviewer={tasks[0]?.reviewer ?? profile.default_reviewer ?? ''}
               editingTask={editingTask}
               previousPercent={editingTask ? prevWeekPctByTaskKey.get(editingTask.id) ?? null : null}
               inModal

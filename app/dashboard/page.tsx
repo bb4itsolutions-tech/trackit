@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
 import { toLocalISO } from '@/lib/date';
 import { useProfile } from '@/lib/useProfile';
-import { AccountRow, LeaveRow, Task, WeeklyManualMetrics, Workstream } from '@/lib/types';
+import { AccountRow, LeaveRow, Profile, Task, WeeklyManualMetrics, Workstream } from '@/lib/types';
 import { formatPptHeadline } from '@/lib/pptFormat';
 import WeeklyMetricsCard, { emptyMetrics } from '@/components/WeeklyMetricsCard';
 import {
@@ -47,7 +47,7 @@ export default function DashboardPage() {
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
   const [workstreams, setWorkstreams] = useState<Workstream[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
-  const [profiles, setProfiles] = useState<{ id: string; name: string }[]>([]);
+  const [profiles, setProfiles] = useState<Pick<Profile, 'id' | 'name' | 'is_active' | 'tracker_id' | 'health_project_label'>[]>([]);
   const [metrics, setMetrics] = useState<WeeklyManualMetrics>(() => emptyMetrics(formatWeekLabel(startOfWeek(new Date()))));
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState<string | null>(null);
@@ -64,7 +64,7 @@ export default function DashboardPage() {
       supabase.from('leaves').select('*').gte('leave_date', toLocalISO(weekStart)).lte('leave_date', toLocalISO(weekEnd)),
       supabase.from('workstreams').select('*'),
       supabase.from('accounts').select('*'),
-      supabase.from('profiles').select('id, name'),
+      supabase.from('profiles').select('id, name, is_active, tracker_id, health_project_label'),
       supabase.from('weekly_manual_metrics').select('*').eq('week_label', weekLabel).maybeSingle(),
       supabase.from('weekly_manual_metrics').select('*').order('updated_at', { ascending: false }).limit(1).maybeSingle(),
     ]);
@@ -187,8 +187,9 @@ export default function DashboardPage() {
     };
   }).filter((g) => g.inProgress.length + g.completed.length > 0);
 
+  const visibleProfiles = profiles.filter((p) => p.is_active !== false || (hoursByOwner[p.id] ?? 0) > 0);
   const totalHours = Object.values(hoursByOwner).reduce((a, b) => a + b, 0);
-  const avgUtilization = profiles.length ? (totalHours / profiles.length / 40) * 100 : 0;
+  const avgUtilization = visibleProfiles.length ? (totalHours / visibleProfiles.length / 40) * 100 : 0;
   const profileNames: Record<string, string> = {};
   profiles.forEach((p) => { profileNames[p.id] = p.name; });
   const wsNames: Record<string, string> = {};
@@ -252,7 +253,7 @@ export default function DashboardPage() {
           <table>
             <thead><tr><th>Resource</th><th>Hours</th><th>Utilization</th></tr></thead>
             <tbody>
-              {profiles.map((p) => {
+              {visibleProfiles.map((p) => {
                 const hrs = hoursByOwner[p.id] ?? 0;
                 const util = (hrs / 40) * 100;
                 return (
