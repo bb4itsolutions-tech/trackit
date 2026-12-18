@@ -265,6 +265,7 @@ export async function buildDailyStatusWorkbook(ctx: ExportContext) {
       }
       r.commit();
     });
+    sheet!.views = [{ state: 'frozen', ySplit: 1 }];
   }
 
   return wb;
