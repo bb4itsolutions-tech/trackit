@@ -479,33 +479,53 @@ function buildTitleParagraphXml(startISO: string, endISO: string): string {
   );
 }
 
+function estimateWorkstreamHeightInches(g: { name: string; inProgress: Task[]; blocked: Task[]; completed: Task[] }): number {
+  let lines = 1; // workstream title
+  lines += 1; // blank spacer line after title
+  const countSection = (items: Task[]) => {
+    if (items.length === 0) return;
+    lines += 1; // section heading (InProgress / Blocked / Completed)
+    for (const t of items) {
+      const headline = formatPptHeadline(t.deliverable_title, t.status, t.ppt_title);
+      lines += Math.max(1, Math.ceil((headline.length + 6) / 52));
+    }
+  };
+  countSection(g.inProgress);
+  countSection(g.blocked);
+  countSection(g.completed);
+  return lines * 0.22;
+}
+
 function buildWorkstreamParagraphsXml(
-  groups: { name: string; inProgress: Task[]; blocked: Task[]; completed: Task[] }[]
+  groups: { name: string; inProgress: Task[]; blocked: Task[]; completed: Task[] }[],
+  padFirstGroupToDivider = false
 ): string {
   if (groups.length === 0) {
-    return `<a:p><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="5A6275"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>No workstream updates logged for this week.</a:t></a:r></a:p>`;
+    return `<a:p><a:endParaRPr lang="en-US" sz="1200" dirty="0"/></a:p>`;
   }
   const paras: string[] = [];
-  const latin = `<a:latin typeface="Calibri" panose="020F0502020204030204" pitchFamily="34" charset="0"/>`;
-  const headingRun = (txt: string, b = 1, sz = 1200, color = '000000') =>
-    `<a:r><a:rPr lang="en-US" sz="${sz}" b="${b}" dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill>${latin}</a:rPr><a:t>${escapeXml(txt)}</a:t></a:r>`;
+  const run = (txt: string, b = 0, sz = 1200, color = '000000') =>
+    `<a:r><a:rPr lang="en-US" sz="${sz}" b="${b}" dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr><a:t>${escapeXml(txt)}</a:t></a:r>`;
 
   groups.forEach((g, idx) => {
     if (idx > 0) {
-      paras.push(`<a:p><a:endParaRPr lang="en-US" sz="800" dirty="0"/></a:p>`);
+      // Blank spacer before next workstream (below the dotted divider line)
+      paras.push(`<a:p><a:endParaRPr lang="en-US" sz="1200" dirty="0"/></a:p>`);
     }
-    paras.push(`<a:p><a:pPr lvl="0" marL="0" indent="0"><a:buNone/></a:pPr>${headingRun(g.name, 1, 1300, '000000')}</a:p>`);
+    paras.push(`<a:p>${run(g.name, 1, 1200, '000000')}</a:p>`);
+    // Blank spacer paragraph so • InProgress starts cleanly below the top dotted line (y = 1.83")
+    paras.push(`<a:p><a:endParaRPr lang="en-US" sz="1200" dirty="0"/></a:p>`);
 
     const addSection = (label: string, items: Task[], showPct: boolean) => {
       if (items.length === 0) return;
       paras.push(
-        `<a:p><a:pPr marL="228600" indent="-228600"><a:buFont typeface="Arial" pitchFamily="34" charset="0"/><a:buChar char="•"/></a:pPr>${headingRun(label, 1, 1200, '000000')}</a:p>`
+        `<a:p><a:pPr marL="171450" indent="-171450"><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>${run(label, 1, 1200, '000000')}</a:p>`
       );
       items.forEach((t) => {
         const headline = formatPptHeadline(t.deliverable_title, t.status, t.ppt_title);
         const line = showPct ? `${headline} - ${t.percent_complete}%` : headline;
         paras.push(
-          `<a:p><a:pPr lvl="1" marL="457200" indent="-228600"><a:buFont typeface="Courier New" pitchFamily="49" charset="0"/><a:buChar char="o"/></a:pPr>${headingRun(line, 0, 1150, '000000')}</a:p>`
+          `<a:p><a:pPr marL="628650" lvl="1" indent="-171450"><a:buFont typeface="Courier New,monospace"/><a:buChar char="o"/></a:pPr>${run(line, 0, 1200, '000000')}</a:p>`
         );
       });
     };
@@ -513,6 +533,10 @@ function buildWorkstreamParagraphsXml(
     addSection('InProgress', g.inProgress, true);
     addSection('Blocked', g.blocked, true);
     addSection('Completed', g.completed, false);
+
+    if (idx === 0 && padFirstGroupToDivider && groups.length > 1) {
+      paras.push(`<a:p><a:endParaRPr lang="en-US" sz="1200" dirty="0"/></a:p>`);
+    }
   });
   return paras.join('');
 }
@@ -603,12 +627,23 @@ export async function buildDeckFromTemplate(
 
   // Update Week Title, Workstreams, and Resources footer
   slideXml = replaceShapeTextBody(slideXml, 'Title 20', buildTitleParagraphXml(ctx.weekStartISO, ctx.weekEndISO));
-  slideXml = replaceShapeTextBody(slideXml, 'TextBox 27', buildWorkstreamParagraphsXml(leftGroups));
+  slideXml = replaceShapeTextBody(slideXml, 'TextBox 27', buildWorkstreamParagraphsXml(leftGroups, true));
   slideXml = replaceShapeTextBody(
     slideXml,
     'TextBox 31',
-    rightGroups.length > 0 ? buildWorkstreamParagraphsXml(rightGroups) : '<a:p><a:endParaRPr lang="en-US"/></a:p>'
+    rightGroups.length > 0 ? buildWorkstreamParagraphsXml(rightGroups) : '<a:p><a:endParaRPr lang="en-US" sz="1200" dirty="0"/></a:p>'
   );
+
+  // Reposition the mid-left horizontal dotted divider (y ≈ 3.80" in template) right below the first left workstream
+  if (leftGroups.length > 1) {
+    const firstGroupBottomY = 1.46 + estimateWorkstreamHeightInches(leftGroups[0]) + 0.08;
+    const clampedY = Math.max(2.6, Math.min(5.2, firstGroupBottomY));
+    const newYEmu = Math.round(clampedY * 914400);
+    slideXml = slideXml.replace(
+      /(<p:cxnSp>[\s\S]*?<a:off x="\d+" y=")(34\d{5})("[\s\S]*?<\/p:cxnSp>)/,
+      `$1${newYEmu}$3`
+    );
+  }
 
   const resShapeName = kind === 'updates' ? 'Rectangle 25' : 'Rectangle 3';
   const resPara = `<a:p><a:pPr algn="r"/><a:r><a:rPr lang="en-US" sz="1000" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>${latin}</a:rPr><a:t>Resources: ${escapeXml(resourceListText)}</a:t></a:r></a:p>`;
@@ -629,8 +664,11 @@ export async function buildDeckFromTemplate(
 
     const depText = ctx.metrics.offshore_challenges?.trim() || 'NA';
     const depPara =
-      `<a:p><a:r><a:rPr lang="en-US" sz="1400" b="1" dirty="0"><a:solidFill><a:srgbClr val="175B6A"/></a:solidFill>${latin}</a:rPr><a:t>Dependency / Risk / Blockers</a:t></a:r></a:p>` +
-      `<a:p><a:pPr marL="228600"/><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="252525"/></a:solidFill>${latin}</a:rPr><a:t>${escapeXml(depText)}</a:t></a:r></a:p>`;
+      `<a:p><a:pPr><a:defRPr lang="en-us"/></a:pPr>` +
+      `<a:r><a:rPr lang="en-us" sz="1400" b="1"><a:solidFill><a:schemeClr val="accent5"><a:lumMod val="75000"/></a:schemeClr></a:solidFill><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr><a:t>Dependency / Risk / Blockers</a:t></a:r>` +
+      `<a:br><a:rPr lang="en-us" sz="1400" b="1"><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr></a:br>` +
+      `<a:br><a:rPr lang="en-us" sz="1400" b="1"><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr></a:br>` +
+      `<a:r><a:rPr lang="en-us" sz="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr><a:t>  ${escapeXml(depText)}</a:t></a:r></a:p>`;
     slideXml = replaceShapeTextBody(slideXml, 'Rectangle 21', depPara);
   } else {
     const valLines = (ctx.metrics.additional_comments?.trim() || 'NA').split(/\r?\n/).filter(Boolean);
