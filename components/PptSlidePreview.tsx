@@ -23,11 +23,11 @@ function formatOrdinalParts(iso: string): { mon: string; day: number; suf: strin
   return { mon: months[(m || 1) - 1], day, suf, year: y || 2026 };
 }
 
-function WorkstreamBlock({ group }: { group: PptWorkstreamGroup }) {
+function WorkstreamBlock({ group, showUnderline }: { group: PptWorkstreamGroup; showUnderline: boolean }) {
   return (
     <div className="ppt-ws-block">
       <div className="ppt-ws-title">{group.name}</div>
-      <div className="ppt-dotted-line" />
+      {showUnderline && <div className="ppt-dotted-line" />}
       <div className="ppt-ws-sections">
         {group.inProgress.length > 0 && (
           <div className="ppt-sec">
@@ -158,7 +158,7 @@ export default function PptSlidePreview({
             leftGroups.map((g, idx) => (
               <div key={g.name}>
                 {idx > 0 && <div className="ppt-mid-divider" />}
-                <WorkstreamBlock group={g} />
+                <WorkstreamBlock group={g} showUnderline={idx === 0} />
               </div>
             ))
           )}
@@ -174,7 +174,7 @@ export default function PptSlidePreview({
               rightGroups.map((g, idx) => (
                 <div key={g.name}>
                   {idx > 0 && <div className="ppt-mid-divider" />}
-                  <WorkstreamBlock group={g} />
+                  <WorkstreamBlock group={g} showUnderline={idx === 0} />
                 </div>
               ))
             )}

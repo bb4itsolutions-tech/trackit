@@ -691,9 +691,9 @@ function buildSingleWorkstreamParagraphsXml(
   const titleAfterVal = Math.round((isFirstInColumn ? tier.titleSpcAftPt : tier.titleSpcAftPt * 0.45) * 100);
   const secBefVal = Math.round(tier.sectionSpcBefPt * 100);
   const bulAftVal = Math.round(tier.bulletSpcAftPt * 100);
-  const latin = `<a:latin typeface="Calibri" panose="020F0502020204030204" pitchFamily="34" charset="0"/>`;
+  const latin = `<a:latin typeface="Arial"/>`;
   const run = (txt: string, b = 0, color = '000000') =>
-    `<a:r><a:rPr lang="en-US" sz="${tier.sz}" b="${b}" dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill>${latin}<a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr><a:t>${escapeXml(txt)}</a:t></a:r>`;
+    `<a:r><a:rPr lang="en-US" sz="${tier.sz}" b="${b}" dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill>${latin}<a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${escapeXml(txt)}</a:t></a:r>`;
 
   // Workstream heading (e.g., Data Management, Data Platform, GIS)
   paras.push(
@@ -816,13 +816,13 @@ function buildOverallStatusParagraphXml(
   status: WeeklyManualMetrics['overall_status'],
   additionalComments?: string | null
 ): string {
-  const latin = `<a:latin typeface="Calibri" panose="020F0502020204030204" pitchFamily="34" charset="0"/>`;
+  const arial = `<a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/>`;
   const statusHighlight =
     status === 'Green' ? '00FF00' : status === 'Red' ? 'FF4D4D' : 'FFC000';
   const normalRun = (txt: string) =>
-    `<a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="252525"/></a:solidFill>${latin}</a:rPr><a:t>${escapeXml(txt)}</a:t></a:r>`;
+    `<a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="252525"/></a:solidFill>${arial}</a:rPr><a:t>${escapeXml(txt)}</a:t></a:r>`;
   const highlightRun = (txt: string) =>
-    `<a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:highlight><a:srgbClr val="${statusHighlight}"/></a:highlight>${latin}</a:rPr><a:t>${escapeXml(txt)}</a:t></a:r>`;
+    `<a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:highlight><a:srgbClr val="${statusHighlight}"/></a:highlight>${arial}</a:rPr><a:t>${escapeXml(txt)}</a:t></a:r>`;
 
   const custom = additionalComments?.trim();
   if (custom) {
@@ -908,10 +908,17 @@ export async function buildDeckFromTemplate(
           strayValueAddsLine: 'Straight Connector 15',
         };
 
-  // Standardize vertical center divider so both decks share crisp alignment (fixes ValueAdds x=5.90" overlap!)
+  // Standardize vertical center divider and bottom-right section dividers so both decks share crisp alignment
   slideXml = updateConnectorRect(slideXml, cxnNames.vertical, { x: 6.44, y: 2.05, cx: 0, cy: 5.0 });
-  if (cxnNames.strayValueAddsLine) {
-    slideXml = removeConnectorByName(slideXml, cxnNames.strayValueAddsLine);
+  if (kind === 'updates') {
+    slideXml = updateConnectorRect(slideXml, 'Straight Connector 25', { x: 6.6, y: 4.72, cx: 5.9, cy: 0 });
+    slideXml = updateConnectorRect(slideXml, 'Straight Connector 19', { x: 6.6, y: 5.62, cx: 5.9, cy: 0 });
+  } else {
+    // In ValueAdds, align the dotted underline cleanly below "Value Adds" heading without crossing bullets
+    slideXml = updateConnectorRect(slideXml, 'Straight Connector 25', { x: 6.6, y: 5.02, cx: 5.9, cy: 0 });
+    if (cxnNames.strayValueAddsLine) {
+      slideXml = removeConnectorByName(slideXml, cxnNames.strayValueAddsLine);
+    }
   }
 
   // Update Week Title
@@ -1026,9 +1033,9 @@ export async function buildDeckFromTemplate(
     slideXml = slideXml.replace('</p:spTree>', `${extraShapesXml.join('')}</p:spTree>`);
   }
 
-  const latin = `<a:latin typeface="Calibri" panose="020F0502020204030204" pitchFamily="34" charset="0"/>`;
+  const arial = `<a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/>`;
   const resShapeName = kind === 'updates' ? 'Rectangle 25' : 'Rectangle 3';
-  const resPara = `<a:p><a:pPr algn="r"/><a:r><a:rPr lang="en-US" sz="1000" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>${latin}</a:rPr><a:t>Resources: ${escapeXml(resourceListText)}</a:t></a:r></a:p>`;
+  const resPara = `<a:p><a:pPr algn="r"/><a:r><a:rPr lang="en-US" sz="1000" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>${arial}</a:rPr><a:t>Resources: ${escapeXml(resourceListText)}</a:t></a:r></a:p>`;
   slideXml = replaceShapeTextBody(slideXml, resShapeName, resPara);
 
   if (kind === 'updates') {
@@ -1045,15 +1052,15 @@ export async function buildDeckFromTemplate(
     const depBodyRuns = depLines
       .map(
         (line, i) =>
-          (i > 0 ? `<a:br><a:rPr lang="en-us" sz="1200"><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr></a:br>` : '') +
-          `<a:r><a:rPr lang="en-us" sz="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill>${latin}<a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr><a:t>  ${escapeXml(line)}</a:t></a:r>`
+          (i > 0 ? `<a:br><a:rPr lang="en-us" sz="1200"><a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr></a:br>` : '') +
+          `<a:r><a:rPr lang="en-us" sz="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill>${arial}</a:rPr><a:t>  ${escapeXml(line)}</a:t></a:r>`
       )
       .join('');
     const depPara =
       `<a:p><a:pPr><a:defRPr lang="en-us"/></a:pPr>` +
-      `<a:r><a:rPr lang="en-us" sz="1400" b="1"><a:solidFill><a:schemeClr val="accent5"><a:lumMod val="75000"/></a:schemeClr></a:solidFill><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr><a:t>Dependency / Risk / Blockers</a:t></a:r>` +
-      `<a:br><a:rPr lang="en-us" sz="1400" b="1"><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr></a:br>` +
-      `<a:br><a:rPr lang="en-us" sz="1400" b="1"><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr></a:br>` +
+      `<a:r><a:rPr lang="en-us" sz="1400" b="1"><a:solidFill><a:schemeClr val="accent5"><a:lumMod val="75000"/></a:schemeClr></a:solidFill>${arial}</a:rPr><a:t>Dependency / Risk / Blockers</a:t></a:r>` +
+      `<a:br><a:rPr lang="en-us" sz="1400" b="1">${arial}</a:rPr></a:br>` +
+      `<a:br><a:rPr lang="en-us" sz="1400" b="1">${arial}</a:rPr></a:br>` +
       depBodyRuns +
       `</a:p>`;
     slideXml = replaceShapeTextBody(slideXml, 'Rectangle 21', depPara);
@@ -1067,7 +1074,7 @@ export async function buildDeckFromTemplate(
     const isNA = valLines.length === 0 || (valLines.length === 1 && /^n\/?a\.?$/i.test(valLines[0]));
     let valParas: string;
     if (isNA) {
-      valParas = `<a:p><a:pPr><a:lnSpc><a:spcPts val="1500"/></a:lnSpc></a:pPr><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>${latin}</a:rPr><a:t>NA</a:t></a:r></a:p>`;
+      valParas = `<a:p><a:pPr><a:lnSpc><a:spcPts val="1500"/></a:lnSpc></a:pPr><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>${arial}</a:rPr><a:t>NA</a:t></a:r></a:p>`;
     } else {
       const totalChars = valLines.reduce((sum, l) => sum + l.length, 0);
       const valSz = valLines.length >= 3 || totalChars > 180 ? 1100 : 1200;
@@ -1075,7 +1082,7 @@ export async function buildDeckFromTemplate(
       valParas = valLines
         .map(
           (line) =>
-            `<a:p><a:pPr marL="228600" indent="-228600"><a:lnSpc><a:spcPts val="${valLnSpc}"/></a:lnSpc><a:spcAft><a:spcPts val="300"/></a:spcAft><a:buFont typeface="Courier New" pitchFamily="49" charset="0"/><a:buChar char="o"/></a:pPr><a:r><a:rPr lang="en-US" sz="${valSz}" dirty="0"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>${latin}</a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
+            `<a:p><a:pPr marL="228600" indent="-228600"><a:lnSpc><a:spcPts val="${valLnSpc}"/></a:lnSpc><a:spcAft><a:spcPts val="300"/></a:spcAft><a:buFont typeface="Courier New" pitchFamily="49" charset="0"/><a:buChar char="o"/></a:pPr><a:r><a:rPr lang="en-US" sz="${valSz}" dirty="0"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>${arial}</a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
         )
         .join('');
     }

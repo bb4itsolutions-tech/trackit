@@ -205,10 +205,11 @@ tr:last-child td { border-bottom: none; }
   justify-content: space-between;
   padding: 20px 28px 0;
   overflow: hidden;
-  font-family: Calibri, 'Segoe UI', Arial, sans-serif;
+  font-family: Arial, 'Helvetica Neue', sans-serif;
   color: #000000;
 }
 .ppt-slide-title {
+  font-family: Calibri, Arial, sans-serif;
   font-size: 24px;
   font-weight: 700;
   color: #7C51A1;
@@ -235,10 +236,11 @@ tr:last-child td { border-bottom: none; }
 }
 .ppt-col-right {
   justify-content: space-between;
+  padding-top: 23px;
 }
 .ppt-col-divider {
-  border-left: 1px dotted #b8b8b8;
-  margin-top: 26px;
+  border-left: 1px dotted #c2c5ce;
+  margin-top: 46px;
   margin-bottom: 8px;
 }
 .ppt-section-h {
@@ -251,40 +253,40 @@ tr:last-child td { border-bottom: none; }
   margin-bottom: 6px;
 }
 .ppt-ws-title {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   color: #000;
-  margin-bottom: 3px;
+  margin-bottom: 5px;
 }
 .ppt-dotted-line {
-  border-top: 1px dotted #b8b8b8;
-  margin: 3px 0 6px;
+  border-top: 1px dotted #c2c5ce;
+  margin: 4px 0 8px;
 }
 .ppt-mid-divider {
-  border-top: 1px dotted #b8b8b8;
-  margin: 10px 0 8px;
+  border-top: 1px dotted #c2c5ce;
+  margin: 12px 0 10px;
 }
 .ppt-sec {
   margin-bottom: 4px;
 }
 .ppt-sec-heading {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
 }
 .ppt-bullets {
   margin: 0 0 4px;
   padding-left: 24px;
   list-style-type: circle;
-  font-size: 12.5px;
-  line-height: 1.35;
+  font-size: 12px;
+  line-height: 1.4;
 }
 .ppt-bullets li {
   margin-bottom: 2px;
 }
 .ppt-empty {
   color: #6b7280;
-  font-size: 12.5px;
+  font-size: 12px;
   font-style: italic;
   margin-top: 6px;
 }
@@ -292,19 +294,19 @@ tr:last-child td { border-bottom: none; }
   margin-top: 8px;
 }
 .ppt-overall-text {
-  font-size: 12.5px;
-  line-height: 1.4;
+  font-size: 12px;
+  line-height: 1.45;
   color: #252525;
-  padding: 4px 0 6px;
+  padding: 4px 0 8px;
 }
 .ppt-dep-text {
-  font-size: 12.5px;
-  line-height: 1.4;
+  font-size: 12px;
+  line-height: 1.45;
   padding-left: 16px;
   color: #000;
 }
 .ppt-val-na {
-  font-size: 12.5px;
+  font-size: 12px;
   padding: 4px 0;
   color: #000;
 }
