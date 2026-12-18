@@ -71,4 +71,5 @@ export interface WeeklyManualMetrics {
   onsite_offshore_meetings: number;
   offshore_challenges: string;
   additional_comments: string;
+  value_adds?: string;
 }

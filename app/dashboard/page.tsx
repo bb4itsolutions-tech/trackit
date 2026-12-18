@@ -104,6 +104,7 @@ export default function DashboardPage() {
         week_label: weekLabel,
         offshore_challenges: 'NA',
         additional_comments: '',
+        value_adds: 'NA',
       });
     } else {
       setMetrics(emptyMetrics(weekLabel));

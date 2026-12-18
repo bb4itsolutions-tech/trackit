@@ -671,7 +671,8 @@ export async function buildDeckFromTemplate(
       `<a:r><a:rPr lang="en-us" sz="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:ea typeface="Lato"/><a:cs typeface="Arial"/></a:rPr><a:t>  ${escapeXml(depText)}</a:t></a:r></a:p>`;
     slideXml = replaceShapeTextBody(slideXml, 'Rectangle 21', depPara);
   } else {
-    const valLines = (ctx.metrics.additional_comments?.trim() || 'NA').split(/\r?\n/).filter(Boolean);
+    const rawVal = ctx.metrics.value_adds?.trim();
+    const valLines = (rawVal && rawVal.length > 0 ? rawVal : 'NA').split(/\r?\n/).filter(Boolean);
     const valParas = valLines
       .map(
         (line) =>

@@ -29,6 +29,7 @@ export function emptyMetrics(weekLabel: string): WeeklyManualMetrics {
     onsite_offshore_meetings: 0,
     offshore_challenges: 'NA',
     additional_comments: '',
+    value_adds: 'NA',
   };
 }
 
@@ -71,6 +72,7 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
       onsite_offshore_meetings: Number(form.onsite_offshore_meetings) || 0,
       offshore_challenges: form.offshore_challenges || 'NA',
       additional_comments: form.additional_comments || '',
+      value_adds: form.value_adds || 'NA',
       updated_by: userId,
     };
 
@@ -175,50 +177,58 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
               <textarea value={form.offshore_challenges} onChange={(e) => update('offshore_challenges', e.target.value)} />
             </div>
             <div className="field">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 8 }}>
-                <label style={{ margin: 0 }}>ValueAdds / Additional Comments</label>
-                <button
-                  type="button"
-                  className="ghost"
-                  style={{ padding: '2px 8px', fontSize: 11.5 }}
-                  disabled={predicting || tasks.length === 0}
-                  onClick={async () => {
-                    setPredicting(true);
-                    setError('');
-                    try {
-                      // Deduplicate tasks by deliverable before sending to AI
-                      const seen = new Map<string, Task>();
-                      for (const t of tasks) {
-                        const k = `${t.deliverable_id ?? ''}::${t.deliverable_title}`;
-                        const ex = seen.get(k);
-                        if (!ex || t.status === 'Completed' || t.task_date >= ex.task_date) seen.set(k, t);
-                      }
-                      const payload = Array.from(seen.values()).map((t) => ({
-                        title: t.ppt_title || t.deliverable_title,
-                        status: t.status,
-                        detail: t.deliverable_detail,
-                      }));
-                      const res = await fetch('/api/ppt-suggest', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ type: 'valueadds', tasks: payload }),
-                      });
-                      const data = await res.json();
-                      if (res.ok && data.suggestion) update('additional_comments', data.suggestion);
-                    } finally {
-                      setPredicting(false);
-                    }
-                  }}
-                >
-                  {predicting ? 'Predicting…' : '✨ Predict ValueAdds (AI)'}
-                </button>
-              </div>
+              <label>Additional Comments (Overall Status summary)</label>
               <textarea
                 value={form.additional_comments}
                 onChange={(e) => update('additional_comments', e.target.value)}
-                placeholder="Predicted or entered ValueAdds for the Weekly ValueAdds PPT..."
+                placeholder="e.g. Overall status is Green. Planned activities are progressing as expected..."
               />
             </div>
+          </div>
+
+          <div className="field">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 8 }}>
+              <label style={{ margin: 0 }}>Weekly ValueAdds (feeds Weekly ValueAdds PPT)</label>
+              <button
+                type="button"
+                className="ghost"
+                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                disabled={predicting || tasks.length === 0}
+                onClick={async () => {
+                  setPredicting(true);
+                  setError('');
+                  try {
+                    const seen = new Map<string, Task>();
+                    for (const t of tasks) {
+                      const k = `${t.deliverable_id ?? ''}::${t.deliverable_title}`;
+                      const ex = seen.get(k);
+                      if (!ex || t.status === 'Completed' || t.task_date >= ex.task_date) seen.set(k, t);
+                    }
+                    const payload = Array.from(seen.values()).map((t) => ({
+                      title: t.ppt_title || t.deliverable_title,
+                      status: t.status,
+                      detail: t.deliverable_detail,
+                    }));
+                    const res = await fetch('/api/ppt-suggest', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ type: 'valueadds', tasks: payload }),
+                    });
+                    const data = await res.json();
+                    if (res.ok && data.suggestion) update('value_adds', data.suggestion);
+                  } finally {
+                    setPredicting(false);
+                  }
+                }}
+              >
+                {predicting ? 'Predicting…' : '✨ Predict ValueAdds (AI)'}
+              </button>
+            </div>
+            <textarea
+              value={form.value_adds ?? 'NA'}
+              onChange={(e) => update('value_adds', e.target.value)}
+              placeholder="NA (or click Predict ValueAdds to generate from this week's tasks)"
+            />
           </div>
 
           {error && <p style={{ color: 'var(--red)', fontSize: 12.5, marginBottom: 10 }}>{error}</p>}
