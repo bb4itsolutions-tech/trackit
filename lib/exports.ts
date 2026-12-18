@@ -473,11 +473,85 @@ function escapeXml(str: string): string {
 const EMU_PER_INCH = 914400;
 const inchesToEmu = (inches: number) => Math.round(inches * EMU_PER_INCH);
 
-interface PptWorkstreamGroup {
+export interface PptWorkstreamGroup {
   name: string;
   inProgress: Task[];
   blocked: Task[];
   completed: Task[];
+}
+
+export function groupTasksForPpt(
+  tasks: Task[],
+  workstreams: Workstream[]
+): { leftGroups: PptWorkstreamGroup[]; rightGroups: PptWorkstreamGroup[] } {
+  const pptWorkstreams = workstreams.filter((w) => w.show_in_ppt);
+  const statusRank = (s: Task['status']) => (s === 'Completed' ? 3 : s === 'Blocked' ? 2 : 1);
+
+  const grouped: PptWorkstreamGroup[] = pptWorkstreams
+    .map((w) => {
+      const wsTasks = tasks.filter((t) => t.workstream_id === w.id && t.show_in_ppt !== false);
+
+      // First deduplicate by deliverable key
+      const byDeliverable = new Map<string, Task>();
+      for (const t of wsTasks) {
+        const key = (t.deliverable_id || t.deliverable_title).trim();
+        const existing = byDeliverable.get(key);
+        if (
+          !existing ||
+          t.status === 'Completed' ||
+          (existing.status !== 'Completed' && t.task_date >= existing.task_date)
+        ) {
+          byDeliverable.set(key, t);
+        }
+      }
+
+      // Second deduplicate by formatted PPT headline (prevents identical bullets when two sub-tickets share the same ppt_title)
+      const byHeadline = new Map<string, Task>();
+      for (const t of byDeliverable.values()) {
+        const headlineKey = formatPptHeadline(t.deliverable_title, t.status, t.ppt_title).toLowerCase();
+        const existing = byHeadline.get(headlineKey);
+        if (
+          !existing ||
+          statusRank(t.status) > statusRank(existing.status) ||
+          (statusRank(t.status) === statusRank(existing.status) &&
+            (t.percent_complete > existing.percent_complete ||
+              (t.percent_complete === existing.percent_complete && t.task_date >= existing.task_date)))
+        ) {
+          byHeadline.set(headlineKey, t);
+        }
+      }
+
+      const unique = Array.from(byHeadline.values());
+      return {
+        name: getPptWorkstreamName(w.name),
+        inProgress: unique.filter((t) => t.status === 'InProgress'),
+        blocked: unique.filter((t) => t.status === 'Blocked'),
+        completed: unique.filter((t) => t.status === 'Completed'),
+      };
+    })
+    .filter((g) => g.inProgress.length + g.blocked.length + g.completed.length > 0);
+
+  const leftOrder = (name: string) => {
+    const n = name.toLowerCase();
+    if (n === 'data management') return 0;
+    if (n === 'data platform') return 1;
+    return -1;
+  };
+  const rightOrder = (name: string) => (name.toLowerCase() === 'gis' ? 0 : 1);
+
+  let leftGroups = grouped
+    .filter((g) => leftOrder(g.name) >= 0)
+    .sort((a, b) => leftOrder(a.name) - leftOrder(b.name));
+  let rightGroups = grouped
+    .filter((g) => leftOrder(g.name) < 0)
+    .sort((a, b) => rightOrder(a.name) - rightOrder(b.name) || a.name.localeCompare(b.name));
+
+  if (leftGroups.length === 0 && rightGroups.length > 0) {
+    leftGroups = [rightGroups[0]];
+    rightGroups = rightGroups.slice(1);
+  }
+
+  return { leftGroups, rightGroups };
 }
 
 interface FontTier {
@@ -800,54 +874,8 @@ export async function buildDeckFromTemplate(
   );
   const resourceListText = includedProfiles.map((p) => p.ppt_display_name || p.name).join(', ') || 'Team';
 
-  // Group PPT-visible workstreams (deduplicated by deliverable, excluding tasks with show_in_ppt = false)
-  const pptWorkstreams = ctx.workstreams.filter((w) => w.show_in_ppt);
-  const grouped: PptWorkstreamGroup[] = pptWorkstreams
-    .map((w) => {
-      const wsTasks = ctx.tasks.filter((t) => t.workstream_id === w.id && t.show_in_ppt !== false);
-      const byDeliverable = new Map<string, Task>();
-      for (const t of wsTasks) {
-        const key = (t.deliverable_id || t.deliverable_title).trim();
-        const existing = byDeliverable.get(key);
-        if (
-          !existing ||
-          t.status === 'Completed' ||
-          (existing.status !== 'Completed' && t.task_date >= existing.task_date)
-        ) {
-          byDeliverable.set(key, t);
-        }
-      }
-      const unique = Array.from(byDeliverable.values());
-      return {
-        name: getPptWorkstreamName(w.name),
-        inProgress: unique.filter((t) => t.status === 'InProgress'),
-        blocked: unique.filter((t) => t.status === 'Blocked'),
-        completed: unique.filter((t) => t.status === 'Completed'),
-      };
-    })
-    .filter((g) => g.inProgress.length + g.blocked.length + g.completed.length > 0);
-
-  // Pin Data Management + Data Platform to Left column; GIS + all other workstreams to Right column
-  const leftOrder = (name: string) => {
-    const n = name.toLowerCase();
-    if (n === 'data management') return 0;
-    if (n === 'data platform') return 1;
-    return -1;
-  };
-  const rightOrder = (name: string) => (name.toLowerCase() === 'gis' ? 0 : 1);
-
-  let leftGroups = grouped
-    .filter((g) => leftOrder(g.name) >= 0)
-    .sort((a, b) => leftOrder(a.name) - leftOrder(b.name));
-  let rightGroups = grouped
-    .filter((g) => leftOrder(g.name) < 0)
-    .sort((a, b) => rightOrder(a.name) - rightOrder(b.name) || a.name.localeCompare(b.name));
-
-  // If left column is empty but right has groups, promote the first right group to left
-  if (leftGroups.length === 0 && rightGroups.length > 0) {
-    leftGroups = [rightGroups[0]];
-    rightGroups = rightGroups.slice(1);
-  }
+  // Group & pin PPT-visible workstreams (shared with Dashboard PPT preview)
+  const { leftGroups, rightGroups } = groupTasksForPpt(ctx.tasks, ctx.workstreams);
 
   let slideXml = await zip.file('ppt/slides/slide2.xml')!.async('string');
   const slideRelsXml = await zip.file('ppt/slides/_rels/slide2.xml.rels')!.async('string');

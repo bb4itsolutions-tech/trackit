@@ -6,15 +6,15 @@ import { supabase } from '@/lib/supabaseClient';
 import { addDays, formatWeekLabel, getActiveReportingWeekStart, startOfWeek, toLocalISO } from '@/lib/date';
 import { useProfile } from '@/lib/useProfile';
 import { AccountRow, LeaveRow, Profile, Task, WeeklyManualMetrics, Workstream } from '@/lib/types';
-import { formatPptHeadline } from '@/lib/pptFormat';
 import WeeklyMetricsCard, { emptyMetrics } from '@/components/WeeklyMetricsCard';
+import PptSlidePreview from '@/components/PptSlidePreview';
 import {
   exportDailyStatusTracker,
   exportLeaveTracker,
   exportWeeklyHealthTracker,
   exportWeeklyUpdatePpt,
   exportWeeklyValueAddsPpt,
-  getPptWorkstreamName,
+  groupTasksForPpt,
 } from '@/lib/exports';
 
 export default function DashboardPage() {
@@ -32,6 +32,8 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState<string | null>(null);
   const [exportError, setExportError] = useState('');
+  const [metricsModalOpen, setMetricsModalOpen] = useState(false);
+  const [pptPreviewTab, setPptPreviewTab] = useState<'both' | 'updates' | 'valueadds'>('both');
   const hasLoadedRef = useRef(false);
 
   const profileId = profile?.id ?? null;
@@ -182,31 +184,20 @@ export default function DashboardPage() {
   const hoursByOwner: Record<string, number> = {};
   tasks.forEach((t) => { hoursByOwner[t.owner_id] = (hoursByOwner[t.owner_id] ?? 0) + Number(t.hours); });
 
-  // ---- PPT-style rollup: matches PPT export (show_in_ppt = true + previous-week fallback) ----
-  const pptWorkstreams = workstreams.filter((w) => w.show_in_ppt);
-  const grouped = pptWorkstreams.map((w) => {
-    const wsTasks = pptEffectiveTasks.filter((t) => t.workstream_id === w.id && t.show_in_ppt !== false);
-    const byDeliverable = new Map<string, Task>();
-    for (const t of wsTasks) {
-      const key = (t.deliverable_id || t.deliverable_title).trim();
-      const existing = byDeliverable.get(key);
-      if (
-        !existing ||
-        t.status === 'Completed' ||
-        (existing.status !== 'Completed' && t.task_date >= existing.task_date)
-      ) {
-        byDeliverable.set(key, t);
-      }
-    }
-    const unique = Array.from(byDeliverable.values());
-    return {
-      workstream: w,
-      displayName: getPptWorkstreamName(w.name),
-      inProgress: unique.filter((t) => t.status === 'InProgress'),
-      blocked: unique.filter((t) => t.status === 'Blocked'),
-      completed: unique.filter((t) => t.status === 'Completed'),
-    };
-  }).filter((g) => g.inProgress.length + g.blocked.length + g.completed.length > 0);
+  // ---- PPT-style rollup: matches PPT export 1:1 (show_in_ppt = true + previous-week fallback + headline dedup) ----
+  const { leftGroups, rightGroups } = useMemo(
+    () => groupTasksForPpt(pptEffectiveTasks, workstreams),
+    [pptEffectiveTasks, workstreams]
+  );
+
+  const includedPptProfiles = useMemo(
+    () => profiles.filter((p) => p.is_active !== false || pptEffectiveTasks.some((t) => t.owner_id === p.id)),
+    [profiles, pptEffectiveTasks]
+  );
+  const resourceListText = useMemo(
+    () => includedPptProfiles.map((p) => p.ppt_display_name || p.name).join(', ') || 'Team',
+    [includedPptProfiles]
+  );
 
   // Distinct deliverable counts for the KPI card (rather than raw daily rows)
   const distinctWeekDeliverables = new Map<string, Task>();
@@ -223,10 +214,8 @@ export default function DashboardPage() {
   const visibleProfiles = profiles.filter((p) => p.is_active !== false || (hoursByOwner[p.id] ?? 0) > 0);
   const totalHours = Object.values(hoursByOwner).reduce((a, b) => a + b, 0);
   const avgUtilization = visibleProfiles.length ? (totalHours / visibleProfiles.length / 40) * 100 : 0;
-  const profileNames: Record<string, string> = {};
-  profiles.forEach((p) => { profileNames[p.id] = p.name; });
-  const wsNames: Record<string, string> = {};
-  workstreams.forEach((w) => { wsNames[w.id] = w.name; });
+  const metricsBadgeCls =
+    metrics.overall_status === 'Green' ? 'green' : metrics.overall_status === 'Red' ? 'red' : 'amber';
 
   return (
     <div>
@@ -310,83 +299,108 @@ export default function DashboardPage() {
         )}
       </div>
 
-      <WeeklyMetricsCard
-        weekLabel={weekLabel}
-        userId={profile.id}
-        canEdit={isLeadOrAdmin}
-        metrics={metrics}
-        tasks={pptEffectiveTasks}
-        workstreams={workstreams}
-        onSaved={setMetrics}
-      />
-
       <div className="card">
-        <h2 style={{ marginBottom: 12 }}>Daily Status preview <span className="muted">({tasks.length} entries this week)</span></h2>
-        {loading ? <p className="muted">Loading…</p> : tasks.length === 0 ? (
-          <p className="muted">No tasks logged for this week yet.</p>
-        ) : (
-          <table>
-            <thead>
-              <tr><th>Date</th><th>Resource</th><th>Workstream</th><th>Deliverable</th><th>Hours</th><th>Status</th></tr>
-            </thead>
-            <tbody>
-              {tasks.map((t) => (
-                <tr key={t.id}>
-                  <td>{t.task_date}</td>
-                  <td>{profileNames[t.owner_id] ?? '—'}</td>
-                  <td>{(t.workstream_id && wsNames[t.workstream_id]) || '—'}</td>
-                  <td>{t.deliverable_title}</td>
-                  <td>{t.hours}</td>
-                  <td>{t.status === 'InProgress' ? `In Progress (${t.percent_complete}%)` : t.status}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        <div className="toolbar" style={{ marginBottom: 0, flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h2 style={{ marginBottom: 2 }}>
+              Weekly Health Metrics{' '}
+              <span className={`badge ${metricsBadgeCls}`} style={{ verticalAlign: 'middle', marginLeft: 4 }}>
+                {metrics.overall_status}
+              </span>
+            </h2>
+            <p className="muted" style={{ margin: 0 }}>
+              Deliverables: {metrics.client_deliverables} · Errors: {metrics.client_errors}/{metrics.internal_errors} · Escalations: {metrics.escalations} · ValueAdds: {metrics.value_adds?.trim() ? (metrics.value_adds.trim() === 'NA' ? 'NA' : 'Added') : 'NA'}
+            </p>
+          </div>
+          <button className="primary" onClick={() => setMetricsModalOpen(true)}>
+            {isLeadOrAdmin ? 'Update Weekly Health Metrics' : 'View Weekly Health Metrics'}
+          </button>
+        </div>
       </div>
 
-      <div className="card">
-        <h2 style={{ marginBottom: 4 }}>PPT preview <span className="muted">by workstream</span></h2>
-        <p className="muted" style={{ marginBottom: 14 }}>
-          Workstreams hidden from PPT (e.g. Training) are left out automatically — manage that under Workstreams.
-        </p>
-        {grouped.length === 0 ? (
-          <p className="muted">No tasks tagged with a PPT-visible workstream this week yet.</p>
-        ) : grouped.map((g) => (
-          <div key={g.workstream.id} style={{ marginBottom: 16 }}>
-            <h3>{g.displayName}</h3>
-            {g.inProgress.length > 0 && (
-              <>
-                <div className="muted" style={{ fontWeight: 600, margin: '6px 0 2px' }}>InProgress</div>
-                <ul style={{ margin: 0, paddingLeft: 18 }}>
-                  {g.inProgress.map((t) => (
-                    <li key={t.id}>{formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} - {t.percent_complete}%</li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {g.blocked.length > 0 && (
-              <>
-                <div className="muted" style={{ fontWeight: 600, margin: '6px 0 2px', color: 'var(--red)' }}>Blocked</div>
-                <ul style={{ margin: 0, paddingLeft: 18 }}>
-                  {g.blocked.map((t) => (
-                    <li key={t.id}>{formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} - {t.percent_complete}%</li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {g.completed.length > 0 && (
-              <>
-                <div className="muted" style={{ fontWeight: 600, margin: '6px 0 2px' }}>Completed</div>
-                <ul style={{ margin: 0, paddingLeft: 18 }}>
-                  {g.completed.map((t) => (
-                    <li key={t.id}>{formatPptHeadline(t.deliverable_title, 'Completed', t.ppt_title)}</li>
-                  ))}
-                </ul>
-              </>
-            )}
+      {metricsModalOpen && (
+        <div className="modal-backdrop" onClick={() => setMetricsModalOpen(false)}>
+          <div className="modal-panel" style={{ maxWidth: 820 }} onClick={(e) => e.stopPropagation()}>
+            <WeeklyMetricsCard
+              weekLabel={weekLabel}
+              userId={profile.id}
+              canEdit={isLeadOrAdmin}
+              metrics={metrics}
+              tasks={pptEffectiveTasks}
+              workstreams={workstreams}
+              inModal
+              onClose={() => setMetricsModalOpen(false)}
+              onSaved={(updated) => {
+                setMetrics(updated);
+                setMetricsModalOpen(false);
+              }}
+            />
           </div>
-        ))}
+        </div>
+      )}
+
+      <div className="card">
+        <div className="toolbar" style={{ flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+          <div>
+            <h2 style={{ marginBottom: 2 }}>PPT Slide Preview</h2>
+            <p className="muted" style={{ margin: 0 }}>
+              Live layout preview of both exported slides (workstreams hidden from PPT like Training are excluded).
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className={pptPreviewTab === 'both' ? 'primary' : 'ghost'}
+              onClick={() => setPptPreviewTab('both')}
+            >
+              Both Slides
+            </button>
+            <button
+              type="button"
+              className={pptPreviewTab === 'updates' ? 'primary' : 'ghost'}
+              onClick={() => setPptPreviewTab('updates')}
+            >
+              Weekly Updates
+            </button>
+            <button
+              type="button"
+              className={pptPreviewTab === 'valueadds' ? 'primary' : 'ghost'}
+              onClick={() => setPptPreviewTab('valueadds')}
+            >
+              Weekly ValueAdds
+            </button>
+          </div>
+        </div>
+
+        {(pptPreviewTab === 'both' || pptPreviewTab === 'updates') && (
+          <div style={{ marginBottom: pptPreviewTab === 'both' ? 20 : 0 }}>
+            <div className="muted" style={{ fontWeight: 600, marginBottom: 6 }}>TGS Weekly Updates.pptx — Slide 2</div>
+            <PptSlidePreview
+              kind="updates"
+              weekStartISO={toLocalISO(weekStart)}
+              weekEndISO={toLocalISO(weekEnd)}
+              leftGroups={leftGroups}
+              rightGroups={rightGroups}
+              metrics={metrics}
+              resourceListText={resourceListText}
+            />
+          </div>
+        )}
+
+        {(pptPreviewTab === 'both' || pptPreviewTab === 'valueadds') && (
+          <div>
+            <div className="muted" style={{ fontWeight: 600, marginBottom: 6 }}>TGS Weekly ValueAdds.pptx — Slide 2</div>
+            <PptSlidePreview
+              kind="valueadds"
+              weekStartISO={toLocalISO(weekStart)}
+              weekEndISO={toLocalISO(weekEnd)}
+              leftGroups={leftGroups}
+              rightGroups={rightGroups}
+              metrics={metrics}
+              resourceListText={resourceListText}
+            />
+          </div>
+        )}
       </div>
     </div>
   );

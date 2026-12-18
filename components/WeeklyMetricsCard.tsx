@@ -11,6 +11,8 @@ interface Props {
   metrics: WeeklyManualMetrics;
   tasks?: Task[];
   workstreams?: Workstream[];
+  inModal?: boolean;
+  onClose?: () => void;
   onSaved: (updated: WeeklyManualMetrics) => void;
 }
 
@@ -34,7 +36,7 @@ export function emptyMetrics(weekLabel: string): WeeklyManualMetrics {
   };
 }
 
-export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics, tasks = [], workstreams = [], onSaved }: Props) {
+export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics, tasks = [], workstreams = [], inModal, onClose, onSaved }: Props) {
   const [form, setForm] = useState<WeeklyManualMetrics>(metrics);
   const [saving, setSaving] = useState(false);
   const [predicting, setPredicting] = useState(false);
@@ -98,7 +100,7 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
     form.overall_status === 'Green' ? 'green' : form.overall_status === 'Red' ? 'red' : 'amber';
 
   return (
-    <div className="card">
+    <div className={inModal ? undefined : 'card'}>
       <div className="toolbar" style={{ marginBottom: 12 }}>
         <div>
           <h2 style={{ marginBottom: 2 }}>
@@ -108,7 +110,12 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
             Feeds the Weekly Health Tracker &amp; PPT Overall Status slide.
           </p>
         </div>
-        <span className={`badge ${badgeCls}`}>{form.overall_status}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className={`badge ${badgeCls}`}>{form.overall_status}</span>
+          {inModal && onClose && (
+            <button type="button" className="ghost icon-btn" onClick={onClose} aria-label="Close">✕</button>
+          )}
+        </div>
       </div>
 
       {!canEdit ? (
@@ -261,6 +268,9 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
             <button className="primary" type="submit" disabled={saving}>
               {saving ? 'Saving…' : 'Save weekly metrics'}
             </button>
+            {inModal && onClose && (
+              <button type="button" className="ghost" onClick={onClose}>Cancel</button>
+            )}
             {savedMsg && <span className="muted" style={{ color: 'var(--teal)' }}>{savedMsg}</span>}
           </div>
         </form>
