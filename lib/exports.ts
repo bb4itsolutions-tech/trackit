@@ -14,6 +14,7 @@ export interface ExportContext {
     is_active?: boolean;
     tracker_id?: string | null;
     health_project_label?: string | null;
+    ppt_display_name?: string | null;
   }[];
   workstreams: Workstream[];
   accounts: AccountRow[];
@@ -517,10 +518,15 @@ function buildWorkstreamParagraphsXml(
 }
 
 function replaceShapeTextBody(slideXml: string, shapeName: string, newParagraphsXml: string): string {
-  const spRegex = new RegExp(
-    `(<p:sp>[\\s\\S]*?<p:cNvPr[^>]*name="${shapeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>[\\s\\S]*?<p:txBody>[\\s\\S]*?<a:lstStyle\\/>)([\\s\\S]*?)(<\\/p:txBody>[\\s\\S]*?<\\/p:sp>)`
-  );
-  return slideXml.replace(spRegex, `$1${newParagraphsXml}$3`);
+  // Match each <p:sp>...</p:sp> block individually so we never cross shape boundaries
+  return slideXml.replace(/<p:sp>[\s\S]*?<\/p:sp>/g, (spXml) => {
+    const nameMatch = spXml.match(/<p:cNvPr[^>]*name="([^"]*)"/);
+    if (!nameMatch || nameMatch[1] !== shapeName) return spXml;
+    return spXml.replace(
+      /(<p:txBody>[\s\S]*?<a:lstStyle\/>)[\s\S]*?(<\/p:txBody>)/,
+      `$1${newParagraphsXml}$2`
+    );
+  });
 }
 
 export async function buildDeckFromTemplate(
@@ -547,13 +553,17 @@ export async function buildDeckFromTemplate(
   const includedProfiles = ctx.profiles.filter(
     (p) => p.is_active !== false || ctx.tasks.some((t) => t.owner_id === p.id)
   );
-  const resourceListText = includedProfiles.map((p) => p.name).join(', ') || 'Team';
+  const resourceListText = includedProfiles.map((p) => p.ppt_display_name || p.name).join(', ') || 'Team';
 
-  // Group PPT-visible workstreams (deduplicated by deliverable)
+  const WORKSTREAM_PPT_NAMES: Record<string, string> = {
+    DM: 'Data Management',
+  };
+
+  // Group PPT-visible workstreams (deduplicated by deliverable, excluding tasks with show_in_ppt = false)
   const pptWorkstreams = ctx.workstreams.filter((w) => w.show_in_ppt);
   const grouped = pptWorkstreams
     .map((w) => {
-      const wsTasks = ctx.tasks.filter((t) => t.workstream_id === w.id);
+      const wsTasks = ctx.tasks.filter((t) => t.workstream_id === w.id && t.show_in_ppt !== false);
       const byDeliverable = new Map<string, Task>();
       for (const t of wsTasks) {
         const key = (t.deliverable_id || t.deliverable_title).trim();
@@ -568,7 +578,7 @@ export async function buildDeckFromTemplate(
       }
       const unique = Array.from(byDeliverable.values());
       return {
-        name: w.name,
+        name: WORKSTREAM_PPT_NAMES[w.name] ?? w.name,
         inProgress: unique.filter((t) => t.status === 'InProgress'),
         blocked: unique.filter((t) => t.status === 'Blocked'),
         completed: unique.filter((t) => t.status === 'Completed'),
@@ -594,7 +604,11 @@ export async function buildDeckFromTemplate(
   // Update Week Title, Workstreams, and Resources footer
   slideXml = replaceShapeTextBody(slideXml, 'Title 20', buildTitleParagraphXml(ctx.weekStartISO, ctx.weekEndISO));
   slideXml = replaceShapeTextBody(slideXml, 'TextBox 27', buildWorkstreamParagraphsXml(leftGroups));
-  slideXml = replaceShapeTextBody(slideXml, 'TextBox 31', buildWorkstreamParagraphsXml(rightGroups));
+  slideXml = replaceShapeTextBody(
+    slideXml,
+    'TextBox 31',
+    rightGroups.length > 0 ? buildWorkstreamParagraphsXml(rightGroups) : '<a:p><a:endParaRPr lang="en-US"/></a:p>'
+  );
 
   const resShapeName = kind === 'updates' ? 'Rectangle 25' : 'Rectangle 3';
   const resPara = `<a:p><a:pPr algn="r"/><a:r><a:rPr lang="en-US" sz="1000" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>${latin}</a:rPr><a:t>Resources: ${escapeXml(resourceListText)}</a:t></a:r></a:p>`;

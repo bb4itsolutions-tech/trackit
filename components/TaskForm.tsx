@@ -33,6 +33,7 @@ function createEmptyForm(defaults?: { accountId?: string; workstreamId?: string;
     deliverable_title: '',
     deliverable_detail: '',
     ppt_title: '',
+    show_in_ppt: true,
     task_date: getDefaultReportingDate(),
     planned_start_date: '',
     actual_end_date: '',
@@ -72,6 +73,7 @@ function taskToForm(task?: Task | null, defaults?: { accountId?: string; workstr
     deliverable_title: task.deliverable_title,
     deliverable_detail: task.deliverable_detail ?? '',
     ppt_title: task.ppt_title ?? '',
+    show_in_ppt: task.show_in_ppt !== false,
     task_date: task.task_date,
     planned_start_date: task.planned_start_date ?? '',
     actual_end_date: task.actual_end_date ?? '',
@@ -94,6 +96,7 @@ export default function TaskForm({
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [leaveForm, setLeaveForm] = useState(() => createEmptyLeave());
   const [saving, setSaving] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
   const [error, setError] = useState('');
 
   const fullLeaveDates = useMemo(
@@ -182,6 +185,7 @@ export default function TaskForm({
       deliverable_title: form.deliverable_title,
       deliverable_detail: form.deliverable_detail || null,
       ppt_title: form.ppt_title || null,
+      show_in_ppt: form.show_in_ppt,
       task_date: form.task_date,
       planned_start_date: form.planned_start_date || null,
       actual_end_date: finalActualEnd,
@@ -238,6 +242,8 @@ export default function TaskForm({
         status: finalStatus,
         percent_complete: finalPct,
         actual_end_date: finalActualEnd,
+        ppt_title: form.ppt_title || null,
+        show_in_ppt: form.show_in_ppt,
       })
       .eq('owner_id', targetOwnerId)
       .eq('deliverable_title', form.deliverable_title)
@@ -401,15 +407,54 @@ export default function TaskForm({
       </div>
 
       <div className="field">
-        <label>
-          PPT Wording (optional — auto-formatted as:{' '}
-          <span style={{ fontWeight: 400 }}>
-            {form.deliverable_title
-              ? formatPptHeadline(form.deliverable_title, form.status, form.ppt_title)
-              : 'present-progressive when In Progress, past-tense when Completed'}
-          </span>
-          )
-        </label>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 8, flexWrap: 'wrap' }}>
+          <label style={{ margin: 0 }}>
+            PPT Wording (optional — auto-formatted as:{' '}
+            <span style={{ fontWeight: 400 }}>
+              {form.deliverable_title
+                ? formatPptHeadline(form.deliverable_title, form.status, form.ppt_title)
+                : 'present-progressive when In Progress, past-tense when Completed'}
+            </span>
+            )
+          </label>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, margin: 0, fontWeight: 500, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                style={{ width: 'auto' }}
+                checked={form.show_in_ppt}
+                onChange={(e) => update('show_in_ppt', e.target.checked)}
+              />
+              Show in PPT
+            </label>
+            <button
+              type="button"
+              className="ghost"
+              style={{ padding: '3px 9px', fontSize: 11.5 }}
+              disabled={suggesting || !form.deliverable_title.trim()}
+              onClick={async () => {
+                setSuggesting(true);
+                try {
+                  const res = await fetch('/api/ppt-suggest', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      type: 'headline',
+                      title: form.deliverable_title,
+                      status: form.status,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (res.ok && data.suggestion) update('ppt_title', data.suggestion);
+                } finally {
+                  setSuggesting(false);
+                }
+              }}
+            >
+              {suggesting ? 'Suggesting…' : '✨ Suggest PPT Wording'}
+            </button>
+          </div>
+        </div>
         <input
           value={form.ppt_title}
           onChange={(e) => update('ppt_title', e.target.value)}

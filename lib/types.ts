@@ -8,6 +8,7 @@ export interface Profile {
   is_active?: boolean;
   tracker_id?: string | null;
   health_project_label?: string | null;
+  ppt_display_name?: string | null;
   default_account_id?: string | null;
   default_workstream_id?: string | null;
   default_reviewer?: string | null;
@@ -35,6 +36,7 @@ export interface Task {
   deliverable_title: string;
   deliverable_detail: string | null;
   ppt_title?: string | null;
+  show_in_ppt?: boolean;
   task_date: string;
   week_label: string | null;
   hours: number;

@@ -2,13 +2,14 @@
 
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
-import { WeeklyManualMetrics } from '@/lib/types';
+import { Task, WeeklyManualMetrics } from '@/lib/types';
 
 interface Props {
   weekLabel: string;
   userId: string;
   canEdit: boolean;
   metrics: WeeklyManualMetrics;
+  tasks?: Task[];
   onSaved: (updated: WeeklyManualMetrics) => void;
 }
 
@@ -31,9 +32,10 @@ export function emptyMetrics(weekLabel: string): WeeklyManualMetrics {
   };
 }
 
-export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics, onSaved }: Props) {
+export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics, tasks = [], onSaved }: Props) {
   const [form, setForm] = useState<WeeklyManualMetrics>(metrics);
   const [saving, setSaving] = useState(false);
+  const [predicting, setPredicting] = useState(false);
   const [error, setError] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
 
@@ -173,11 +175,48 @@ export default function WeeklyMetricsCard({ weekLabel, userId, canEdit, metrics,
               <textarea value={form.offshore_challenges} onChange={(e) => update('offshore_challenges', e.target.value)} />
             </div>
             <div className="field">
-              <label>Additional Comments (Overall Status summary)</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 8 }}>
+                <label style={{ margin: 0 }}>ValueAdds / Additional Comments</label>
+                <button
+                  type="button"
+                  className="ghost"
+                  style={{ padding: '2px 8px', fontSize: 11.5 }}
+                  disabled={predicting || tasks.length === 0}
+                  onClick={async () => {
+                    setPredicting(true);
+                    setError('');
+                    try {
+                      // Deduplicate tasks by deliverable before sending to AI
+                      const seen = new Map<string, Task>();
+                      for (const t of tasks) {
+                        const k = `${t.deliverable_id ?? ''}::${t.deliverable_title}`;
+                        const ex = seen.get(k);
+                        if (!ex || t.status === 'Completed' || t.task_date >= ex.task_date) seen.set(k, t);
+                      }
+                      const payload = Array.from(seen.values()).map((t) => ({
+                        title: t.ppt_title || t.deliverable_title,
+                        status: t.status,
+                        detail: t.deliverable_detail,
+                      }));
+                      const res = await fetch('/api/ppt-suggest', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ type: 'valueadds', tasks: payload }),
+                      });
+                      const data = await res.json();
+                      if (res.ok && data.suggestion) update('additional_comments', data.suggestion);
+                    } finally {
+                      setPredicting(false);
+                    }
+                  }}
+                >
+                  {predicting ? 'Predicting…' : '✨ Predict ValueAdds (AI)'}
+                </button>
+              </div>
               <textarea
                 value={form.additional_comments}
                 onChange={(e) => update('additional_comments', e.target.value)}
-                placeholder="e.g. Overall status is Green. Planned activities are progressing as expected..."
+                placeholder="Predicted or entered ValueAdds for the Weekly ValueAdds PPT..."
               />
             </div>
           </div>

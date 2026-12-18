@@ -79,6 +79,7 @@ export async function POST(req: NextRequest) {
     const role = body.role === 'Admin' || body.role === 'Lead' ? body.role : 'Resource';
     const trackerId = String(body.tracker_id || `${name}_2026`).trim();
     const healthLabel = String(body.health_project_label || `TGS_${name}`).trim();
+    const pptDisplayName = String(body.ppt_display_name || name).trim();
     const defaultAccountId = body.default_account_id || null;
     const defaultWorkstreamId = body.default_workstream_id || null;
     const defaultReviewer = String(body.default_reviewer || '').trim() || null;
@@ -106,6 +107,7 @@ export async function POST(req: NextRequest) {
       is_active: true,
       tracker_id: trackerId,
       health_project_label: healthLabel,
+      ppt_display_name: pptDisplayName,
       default_account_id: defaultAccountId,
       default_workstream_id: defaultWorkstreamId,
       default_reviewer: defaultReviewer,

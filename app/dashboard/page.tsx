@@ -48,7 +48,7 @@ export default function DashboardPage() {
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
   const [workstreams, setWorkstreams] = useState<Workstream[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
-  const [profiles, setProfiles] = useState<Pick<Profile, 'id' | 'name' | 'is_active' | 'tracker_id' | 'health_project_label'>[]>([]);
+  const [profiles, setProfiles] = useState<Pick<Profile, 'id' | 'name' | 'is_active' | 'tracker_id' | 'health_project_label' | 'ppt_display_name'>[]>([]);
   const [metrics, setMetrics] = useState<WeeklyManualMetrics>(() => emptyMetrics(formatWeekLabel(startOfWeek(new Date()))));
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState<string | null>(null);
@@ -65,7 +65,7 @@ export default function DashboardPage() {
       supabase.from('leaves').select('*').gte('leave_date', toLocalISO(weekStart)).lte('leave_date', toLocalISO(weekEnd)),
       supabase.from('workstreams').select('*'),
       supabase.from('accounts').select('*'),
-      supabase.from('profiles').select('id, name, is_active, tracker_id, health_project_label'),
+      supabase.from('profiles').select('id, name, is_active, tracker_id, health_project_label, ppt_display_name'),
       supabase.from('weekly_manual_metrics').select('*').eq('week_label', weekLabel).maybeSingle(),
       supabase.from('weekly_manual_metrics').select('*').order('updated_at', { ascending: false }).limit(1).maybeSingle(),
     ]);
@@ -126,6 +126,36 @@ export default function DashboardPage() {
         if (lErr) throw lErr;
         exportTasks = (allT ?? []) as Task[];
         exportLeaves = (allL ?? []) as LeaveRow[];
+      } else if (kind === 'ppt' || kind === 'valueadds') {
+        // If an active resource has not logged anything for the selected week yet,
+        // carry forward their non-completed tasks from the previous week into the PPT export.
+        const prevStartISO = toLocalISO(addDays(weekStart, -7));
+        const currStartISO = toLocalISO(weekStart);
+        const currEndISO = toLocalISO(weekEnd);
+        const { data: prevT } = await supabase
+          .from('tasks')
+          .select('*')
+          .gte('task_date', prevStartISO)
+          .lt('task_date', currStartISO)
+          .order('task_date', { ascending: false });
+
+        const activeIdsWithCurrTasks = new Set(
+          tasks.filter((t) => t.task_date >= currStartISO && t.task_date <= currEndISO).map((t) => t.owner_id)
+        );
+        const fallbackTasks: Task[] = [];
+        for (const p of profiles) {
+          if (p.is_active === false || activeIdsWithCurrTasks.has(p.id)) continue;
+          const seenDeliv = new Set<string>();
+          for (const pt of (prevT ?? []) as Task[]) {
+            if (pt.owner_id !== p.id || pt.status === 'Completed') continue;
+            const k = `${pt.deliverable_id ?? ''}::${pt.deliverable_title}`;
+            if (!seenDeliv.has(k)) {
+              seenDeliv.add(k);
+              fallbackTasks.push(pt);
+            }
+          }
+        }
+        exportTasks = [...tasks, ...fallbackTasks];
       }
       const ctx = {
         weekStartISO: toLocalISO(weekStart),
@@ -284,6 +314,7 @@ export default function DashboardPage() {
         userId={profile.id}
         canEdit={isLeadOrAdmin}
         metrics={metrics}
+        tasks={tasks}
         onSaved={setMetrics}
       />
 

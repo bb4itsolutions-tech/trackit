@@ -36,6 +36,7 @@ export default function AdminPage() {
     role: 'Resource' as Role,
     tracker_id: '',
     health_project_label: '',
+    ppt_display_name: '',
     default_account_id: '',
     default_workstream_id: '',
     default_reviewer: '',
@@ -51,7 +52,7 @@ export default function AdminPage() {
     const [{ data: ppl }, { data: ws }, { data: acc }] = await Promise.all([
       supabase
         .from('profiles')
-        .select('id, name, role, team, is_active, tracker_id, health_project_label, default_account_id, default_workstream_id, default_reviewer')
+        .select('id, name, role, team, is_active, tracker_id, health_project_label, ppt_display_name, default_account_id, default_workstream_id, default_reviewer')
         .order('is_active', { ascending: false })
         .order('name'),
       supabase.from('workstreams').select('*').order('name'),
@@ -85,6 +86,7 @@ export default function AdminPage() {
       password: title ? `${title}@2026` : '',
       tracker_id: title ? `${title}_2026` : '',
       health_project_label: title ? `TGS_${title}` : '',
+      ppt_display_name: clean,
     }));
   }
 
@@ -113,7 +115,7 @@ export default function AdminPage() {
       setShowAddUser(false);
       setUserForm({
         name: '', username: '', password: '', role: 'Resource',
-        tracker_id: '', health_project_label: '',
+        tracker_id: '', health_project_label: '', ppt_display_name: '',
         default_account_id: '', default_workstream_id: '', default_reviewer: '',
       });
       load();
@@ -313,7 +315,15 @@ export default function AdminPage() {
                       />
                     </div>
                   </div>
-                  <div className="grid-2">
+                  <div className="grid-3">
+                    <div className="field">
+                      <label>PPT Full Name</label>
+                      <input
+                        value={userForm.ppt_display_name}
+                        onChange={(e) => setUserForm((f) => ({ ...f, ppt_display_name: e.target.value }))}
+                        placeholder="e.g. Ravi Kumar"
+                      />
+                    </div>
                     <div className="field">
                       <label>Daily Tracker ID</label>
                       <input
@@ -383,6 +393,7 @@ export default function AdminPage() {
                   <thead>
                     <tr>
                       <th>Name</th>
+                      <th>PPT Full Name</th>
                       <th>Role</th>
                       <th>Daily Tracker ID</th>
                       <th>Health Tracker Label</th>
@@ -397,6 +408,25 @@ export default function AdminPage() {
                       return (
                         <tr key={p.id}>
                           <td style={{ fontWeight: 600 }}>{p.name}</td>
+                          <td>
+                            <input
+                              type="text"
+                              defaultValue={p.ppt_display_name ?? p.name}
+                              onBlur={async (e) => {
+                                const val = e.target.value.trim();
+                                if (val && val !== (p.ppt_display_name ?? '')) {
+                                  const { error: err } = await supabase
+                                    .from('profiles')
+                                    .update({ ppt_display_name: val })
+                                    .eq('id', p.id);
+                                  if (err) setError(err.message);
+                                  else load();
+                                }
+                              }}
+                              style={{ width: 165, padding: '4px 7px', fontSize: 12.5 }}
+                              title="Edit full name shown in PPT footer"
+                            />
+                          </td>
                           <td>{p.role}</td>
                           <td>{p.tracker_id || '—'}</td>
                           <td>{p.health_project_label || '—'}</td>
