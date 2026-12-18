@@ -1,5 +1,6 @@
 import { AccountRow, LeaveRow, Task, WeeklyManualMetrics, Workstream } from './types';
 import { formatPptHeadline } from './pptFormat';
+import { startOfWeek } from './date';
 
 export interface ExportContext {
   weekStartISO: string;
@@ -11,6 +12,36 @@ export interface ExportContext {
   workstreams: Workstream[];
   accounts: AccountRow[];
   metrics: WeeklyManualMetrics;
+  templateBuffer?: ArrayBuffer | Uint8Array;
+}
+
+const RESOURCE_TRACKER_IDS: Record<string, string> = {
+  Siva: 'Siva_2026',
+  Basha: 'Basha_2026',
+  Varshini: 'TGS-Srivarshini_26',
+  Harshath: 'TGS-Harshath-26',
+};
+
+function parseISODateUTC(iso: string): Date {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+function getSheetMonthKey(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const ws = startOfWeek(new Date(y, m - 1, d));
+  const fri = new Date(ws);
+  fri.setDate(fri.getDate() + 4);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${months[fri.getMonth()]}-${fri.getFullYear()}`;
+}
+
+function getWeekEndingLabel(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const ws = startOfWeek(new Date(y, m - 1, d));
+  const fri = new Date(ws);
+  fri.setDate(fri.getDate() + 4);
+  return `Week ${Math.ceil(fri.getDate() / 7)}`;
 }
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -39,71 +70,188 @@ function styleHeaderRow(row: any) {
   });
 }
 
-export async function exportDailyStatusTracker(ctx: ExportContext) {
+export async function buildDailyStatusWorkbook(ctx: ExportContext) {
   const ExcelJS = (await import('exceljs')).default;
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Daily Status Tracker');
 
-  const profileMap = new Map(ctx.profiles.map((p) => [p.id, p.name]));
-  const wsMap = new Map(ctx.workstreams.map((w) => [w.id, w.name]));
-  const accMap = new Map(ctx.accounts.map((a) => [a.id, a]));
-
-  ws.columns = [
-    { header: 'Resource', key: 'resource', width: 18 },
-    { header: 'Date', key: 'date', width: 13 },
-    { header: 'Week', key: 'week', width: 20 },
-    { header: 'Account', key: 'account', width: 18 },
-    { header: 'Project', key: 'project', width: 14 },
-    { header: 'Workstream', key: 'workstream', width: 16 },
-    { header: 'Deliverable ID', key: 'deliverable_id', width: 15 },
-    { header: 'Deliverable Title', key: 'title', width: 42 },
-    { header: 'Detail', key: 'detail', width: 38 },
-    { header: 'Hours', key: 'hours', width: 10 },
-    { header: 'Status', key: 'status', width: 14 },
-    { header: '% Complete', key: 'pct', width: 13 },
-    { header: 'Reviewer', key: 'reviewer', width: 18 },
-    { header: 'Planned Start Date', key: 'planned_start', width: 16 },
-    { header: 'Actual End Date', key: 'actual_end', width: 16 },
-  ];
-
-  styleHeaderRow(ws.getRow(1));
-  ws.views = [{ state: 'frozen', ySplit: 1 }];
-
-  const sorted = [...ctx.tasks].sort((a, b) => {
-    const dateCmp = a.task_date.localeCompare(b.task_date);
-    if (dateCmp !== 0) return dateCmp;
-    return (profileMap.get(a.owner_id) ?? '').localeCompare(profileMap.get(b.owner_id) ?? '');
-  });
-
-  for (const t of sorted) {
-    const acc = t.account_id ? accMap.get(t.account_id) : undefined;
-    const row = ws.addRow({
-      resource: profileMap.get(t.owner_id) ?? 'Unknown',
-      date: t.task_date,
-      week: t.week_label ?? ctx.weekLabel,
-      account: acc?.name ?? '—',
-      project: acc?.project ?? '—',
-      workstream: (t.workstream_id && wsMap.get(t.workstream_id)) || '—',
-      deliverable_id: t.deliverable_id ?? '',
-      title: t.deliverable_title,
-      detail: t.deliverable_detail ?? '',
-      hours: Number(t.hours),
-      status: t.status === 'InProgress' ? 'In Progress' : t.status,
-      pct: t.percent_complete / 100,
-      reviewer: t.reviewer ?? '',
-      planned_start: t.planned_start_date ?? 'NA',
-      actual_end: t.actual_end_date ?? 'NA',
-    });
-    row.getCell('pct').numFmt = '0%';
-    row.getCell('hours').numFmt = '0.0';
-    row.alignment = { vertical: 'top', wrapText: true };
+  if (ctx.templateBuffer) {
+    await wb.xlsx.load(ctx.templateBuffer as any);
+  } else {
+    const res = await fetch('/templates/Affine_TGS_Daily_Status_Tracker_till_Dec2026.xlsx');
+    if (!res.ok) throw new Error('Failed to load Daily Status Tracker template.');
+    const buf = await res.arrayBuffer();
+    await wb.xlsx.load(buf);
   }
 
-  ws.autoFilter = { from: 'A1', to: 'O1' };
+  const profileMap = new Map(ctx.profiles.map((p) => [p.id, p.name]));
+  const accMap = new Map(ctx.accounts.map((a) => [a.id, a]));
+  const wsMap = new Map(ctx.workstreams.map((w) => [w.id, w.name]));
+
+  // Infer default Account/Project per owner from their tasks (for Leave rows)
+  const ownerDefaultAcc = new Map<string, { account: string; project: string }>();
+  for (const t of ctx.tasks) {
+    if (!ownerDefaultAcc.has(t.owner_id) && t.account_id) {
+      const acc = accMap.get(t.account_id);
+      if (acc) ownerDefaultAcc.set(t.owner_id, { account: acc.name, project: acc.project });
+    }
+  }
+
+  type SheetEntry = {
+    weekEnding: string;
+    dateISO: string;
+    ownerName: string;
+    values: any[];
+  };
+
+  // Group live tasks + leaves by target sheet month (Dec-2026 and any newer months)
+  const bySheet = new Map<string, SheetEntry[]>();
+  const addEntry = (sheetName: string, entry: SheetEntry) => {
+    const list = bySheet.get(sheetName) ?? [];
+    list.push(entry);
+    bySheet.set(sheetName, list);
+  };
+
+  for (const t of ctx.tasks) {
+    const sheetName = getSheetMonthKey(t.task_date);
+    // Only rebuild Dec-2026 and newer months; Jan-2026..Nov-2026 stay 100% untouched from template
+    const [y, m] = t.task_date.split('-').map(Number);
+    if (y < 2026 || (y === 2026 && m < 11)) continue;
+    if (sheetName !== 'Dec-2026' && y === 2026) continue;
+
+    const ownerName = profileMap.get(t.owner_id) ?? 'Unknown';
+    const trackerId = RESOURCE_TRACKER_IDS[ownerName] ?? `${ownerName}_2026`;
+    const acc = t.account_id ? accMap.get(t.account_id) : undefined;
+    const accountName = acc?.name ?? '';
+    const projectName = acc?.project ?? (t.workstream_id ? wsMap.get(t.workstream_id) ?? '' : '');
+    const statusLabel = t.status === 'InProgress' ? 'In Progress' : t.status;
+    const detail = t.deliverable_detail
+      ? `${t.deliverable_title} — ${t.deliverable_detail}`
+      : t.deliverable_title;
+
+    addEntry(sheetName, {
+      weekEnding: getWeekEndingLabel(t.task_date),
+      dateISO: t.task_date,
+      ownerName,
+      values: [
+        getWeekEndingLabel(t.task_date),
+        parseISODateUTC(t.task_date),
+        accountName,
+        projectName,
+        t.planned_start_date ? parseISODateUTC(t.planned_start_date) : 'NA',
+        t.actual_end_date ? parseISODateUTC(t.actual_end_date) : 'NA',
+        trackerId,
+        t.deliverable_id ?? '',
+        detail,
+        Number(t.hours),
+        ownerName,
+        t.reviewer ?? '',
+        statusLabel,
+        t.planned_start_date ? parseISODateUTC(t.planned_start_date) : 'NA',
+        t.actual_end_date ? parseISODateUTC(t.actual_end_date) : 'NA',
+      ],
+    });
+  }
+
+  for (const l of ctx.leaves ?? []) {
+    const sheetName = getSheetMonthKey(l.leave_date);
+    const [y] = l.leave_date.split('-').map(Number);
+    if (y < 2026 || (sheetName !== 'Dec-2026' && y === 2026)) continue;
+
+    const ownerName = profileMap.get(l.user_id) ?? 'Unknown';
+    const trackerId = RESOURCE_TRACKER_IDS[ownerName] ?? `${ownerName}_2026`;
+    const defAcc = ownerDefaultAcc.get(l.user_id);
+
+    addEntry(sheetName, {
+      weekEnding: getWeekEndingLabel(l.leave_date),
+      dateISO: l.leave_date,
+      ownerName,
+      values: [
+        getWeekEndingLabel(l.leave_date),
+        parseISODateUTC(l.leave_date),
+        defAcc?.account ?? '',
+        defAcc?.project ?? '',
+        'NA',
+        'NA',
+        trackerId,
+        'Leave',
+        'Leave',
+        'Leave',
+        'Leave',
+        'Leave',
+        'Leave',
+        'Leave',
+        'Leave',
+      ],
+    });
+  }
+
+  for (const [sheetName, entries] of Array.from(bySheet.entries())) {
+    let sheet = wb.getWorksheet(sheetName);
+    const preservedSpecialRows: SheetEntry[] = [];
+
+    if (sheet) {
+      // Preserve special non-task/non-leave rows (e.g., "Exit From Project") from the template
+      for (let r = 2; r <= sheet.rowCount; r++) {
+        const row = sheet.getRow(r);
+        const ownerCell = String(row.getCell(11).text || '').trim();
+        if (ownerCell === 'Exit From Project') {
+          const dtVal = row.getCell(2).value;
+          const dtISO = dtVal instanceof Date ? dtVal.toISOString().slice(0, 10) : '';
+          preservedSpecialRows.push({
+            weekEnding: String(row.getCell(1).text || 'Week 2'),
+            dateISO: dtISO,
+            ownerName: String(row.getCell(7).text || ''),
+            values: Array.from({ length: 15 }, (_, idx) => row.getCell(idx + 1).value),
+          });
+        }
+      }
+      // Remove existing data rows cleanly from bottom up so no blank rows remain
+      for (let r = sheet.rowCount; r >= 2; r--) {
+        sheet.spliceRows(r, 1);
+      }
+    } else {
+      const decSheet = wb.getWorksheet('Dec-2026');
+      sheet = wb.addWorksheet(sheetName);
+      if (decSheet) {
+        const hdr = decSheet.getRow(1);
+        sheet.addRow(Array.from({ length: 15 }, (_, idx) => hdr.getCell(idx + 1).value));
+        styleHeaderRow(sheet.getRow(1));
+        decSheet.columns.forEach((col: any, idx: number) => {
+          if (col.width && sheet!.columns[idx]) sheet!.columns[idx].width = col.width;
+        });
+      }
+    }
+
+    const allRows = [...entries, ...preservedSpecialRows].sort((a, b) => {
+      const wkCmp = a.weekEnding.localeCompare(b.weekEnding);
+      if (wkCmp !== 0) return wkCmp;
+      const ownCmp = a.ownerName.localeCompare(b.ownerName);
+      if (ownCmp !== 0) return ownCmp;
+      return a.dateISO.localeCompare(b.dateISO);
+    });
+
+    allRows.forEach((item, idx) => {
+      const r = sheet!.getRow(idx + 2);
+      r.values = item.values;
+      [2, 5, 6, 14, 15].forEach((colIdx) => {
+        const cell = r.getCell(colIdx);
+        if (cell.value instanceof Date) {
+          cell.numFmt = 'dd-mmm-yy';
+        }
+      });
+      r.commit();
+    });
+  }
+
+  return wb;
+}
+
+export async function exportDailyStatusTracker(ctx: ExportContext) {
+  const wb = await buildDailyStatusWorkbook(ctx);
   const buffer = await wb.xlsx.writeBuffer();
   downloadBlob(
     new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    `Daily_Status_Tracker_${ctx.weekStartISO}_to_${ctx.weekEndISO}.xlsx`
+    `Affine_TGS_Daily_Status_Tracker_${ctx.weekEndISO}.xlsx`
   );
 }
 

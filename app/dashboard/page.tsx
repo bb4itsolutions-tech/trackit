@@ -114,12 +114,24 @@ export default function DashboardPage() {
     setExporting(kind);
     setExportError('');
     try {
+      let exportTasks = tasks;
+      let exportLeaves = leaves;
+      if (kind === 'daily') {
+        const [{ data: allT, error: tErr }, { data: allL, error: lErr }] = await Promise.all([
+          supabase.from('tasks').select('*').order('task_date', { ascending: true }),
+          supabase.from('leaves').select('*').order('leave_date', { ascending: true }),
+        ]);
+        if (tErr) throw tErr;
+        if (lErr) throw lErr;
+        exportTasks = (allT ?? []) as Task[];
+        exportLeaves = (allL ?? []) as LeaveRow[];
+      }
       const ctx = {
         weekStartISO: toLocalISO(weekStart),
         weekEndISO: toLocalISO(weekEnd),
         weekLabel,
-        tasks,
-        leaves,
+        tasks: exportTasks,
+        leaves: exportLeaves,
         profiles,
         workstreams,
         accounts,
