@@ -446,83 +446,98 @@ export async function exportWeeklyHealthTracker(ctx: ExportContext) {
   );
 }
 
+function formatWeekRangeBanner(startISO: string, endISO: string): string {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const ord = (n: number) =>
+    n % 10 === 1 && n !== 11 ? `${n}st` : n % 10 === 2 && n !== 12 ? `${n}nd` : n % 10 === 3 && n !== 13 ? `${n}rd` : `${n}th`;
+  const [, sm, sd] = startISO.split('-').map(Number);
+  const [ey, em, ed] = endISO.split('-').map(Number);
+  return `${months[(sm || 1) - 1]} ${ord(sd || 1)} – ${months[(em || 1) - 1]} ${ord(ed || 1)}, ${ey || 2026}`;
+}
+
 export async function exportWeeklyUpdatePpt(ctx: ExportContext) {
   const PptxGenJS = (await import('pptxgenjs')).default;
   const pptx = new PptxGenJS();
   pptx.layout = 'LAYOUT_WIDE';
 
-  const totalHours = ctx.tasks.reduce((sum, t) => sum + Number(t.hours), 0);
-  const completedCount = ctx.tasks.filter((t) => t.status === 'Completed').length;
-  const avgUtil = ctx.profiles.length ? ((totalHours / ctx.profiles.length / 40) * 100).toFixed(0) : '0';
+  const DARK_PLUM = '272034';
+  const TEAL = '175B6A';
+  const VIOLET = '7C51A1';
+  const CHARCOAL = '252525';
+  const MUTED = '5A6275';
+  const LIGHT_BG = 'F7F8FC';
+  const BORDER = 'E3E6F0';
+  const FONT = 'Calibri';
+
+  const includedProfiles = ctx.profiles.filter(
+    (p) => p.is_active !== false || ctx.tasks.some((t) => t.owner_id === p.id)
+  );
+  const resourceListText = includedProfiles.map((p) => p.name).join(', ') || 'Team';
+  const weekBanner = formatWeekRangeBanner(ctx.weekStartISO, ctx.weekEndISO);
+
+  const totalHours = ctx.tasks.reduce((sum, t) => sum + Number(t.hours || 0), 0);
+  const avgUtil = includedProfiles.length ? ((totalHours / includedProfiles.length / 40) * 100).toFixed(0) : '0';
 
   const statusColor =
     ctx.metrics.overall_status === 'Green'
-      ? '1F7A6C'
+      ? '16A34A'
       : ctx.metrics.overall_status === 'Red'
       ? 'B8433C'
-      : 'B8863C';
+      : 'D97706';
 
-  // Slide 1: Title & Overall Status
+  // ---- Slide 1: Cover Slide (matching TGS – Weekly Deck) ----
   const slide1 = pptx.addSlide();
-  slide1.background = { color: '14213D' };
-  slide1.addText('TGS Weekly Updates', {
-    x: 0.7,
-    y: 0.7,
-    w: 9,
-    h: 0.8,
-    fontSize: 32,
+  slide1.background = { color: DARK_PLUM };
+  slide1.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 0.25, h: 7.5, fill: { color: TEAL } });
+  slide1.addText('TGS – Weekly Deck', {
+    x: 0.85,
+    y: 2.2,
+    w: 11.5,
+    h: 1.0,
+    fontSize: 40,
     bold: true,
     color: 'FFFFFF',
-    fontFace: 'Segoe UI',
+    fontFace: FONT,
   });
-  slide1.addText(`Week: ${ctx.weekStartISO} to ${ctx.weekEndISO}`, {
-    x: 0.7,
-    y: 1.45,
-    w: 8,
-    h: 0.4,
-    fontSize: 16,
-    color: 'D3D8EE',
-    fontFace: 'Segoe UI',
-  });
-
-  slide1.addShape(pptx.ShapeType.roundRect, {
-    x: 0.7,
-    y: 2.1,
-    w: 2.6,
+  slide1.addText(weekBanner, {
+    x: 0.85,
+    y: 3.2,
+    w: 10,
     h: 0.55,
+    fontSize: 20,
+    color: '74CEE2',
+    fontFace: FONT,
+  });
+  slide1.addShape(pptx.ShapeType.roundRect, {
+    x: 0.85,
+    y: 4.1,
+    w: 2.7,
+    h: 0.48,
     fill: { color: statusColor },
   });
   slide1.addText(`Overall Status: ${ctx.metrics.overall_status}`, {
-    x: 0.7,
-    y: 2.1,
-    w: 2.6,
-    h: 0.55,
+    x: 0.85,
+    y: 4.1,
+    w: 2.7,
+    h: 0.48,
     align: 'center',
     valign: 'middle',
     bold: true,
     fontSize: 13,
     color: 'FFFFFF',
+    fontFace: FONT,
+  });
+  slide1.addText(`Resources: ${resourceListText}`, {
+    x: 0.85,
+    y: 6.6,
+    w: 11.5,
+    h: 0.4,
+    fontSize: 12,
+    color: 'D3D8EE',
+    fontFace: FONT,
   });
 
-  const summaryText = [
-    `Total Hours Logged: ${totalHours}h  |  Avg Utilization: ${avgUtil}%  |  Completed Tasks: ${completedCount}/${ctx.tasks.length}`,
-    '',
-    `Summary: ${ctx.metrics.additional_comments || 'Planned activities are progressing as expected.'}`,
-    `Risks / Blockers: ${ctx.metrics.offshore_challenges || 'NA'}`,
-  ].join('\n');
-
-  slide1.addText(summaryText, {
-    x: 0.7,
-    y: 3.0,
-    w: 11.8,
-    h: 3.2,
-    fontSize: 14,
-    color: 'F7F8FC',
-    valign: 'top',
-    fontFace: 'Segoe UI',
-  });
-
-  // Slide 2+: Workstream Updates (deduplicated by deliverable, 2 workstreams per slide)
+  // Group PPT-visible workstreams (deduplicated by deliverable)
   const pptWorkstreams = ctx.workstreams.filter((w) => w.show_in_ppt);
   const grouped = pptWorkstreams
     .map((w) => {
@@ -542,130 +557,286 @@ export async function exportWeeklyUpdatePpt(ctx: ExportContext) {
       const unique = Array.from(byDeliverable.values());
       return {
         name: w.name,
-        inProgress: unique.filter((t) => t.status !== 'Completed'),
+        inProgress: unique.filter((t) => t.status === 'InProgress'),
+        blocked: unique.filter((t) => t.status === 'Blocked'),
         completed: unique.filter((t) => t.status === 'Completed'),
       };
     })
-    .filter((g) => g.inProgress.length + g.completed.length > 0);
+    .filter((g) => g.inProgress.length + g.blocked.length + g.completed.length > 0);
 
-  if (grouped.length === 0) {
-    const emptySlide = pptx.addSlide();
-    emptySlide.addText('Workstream Updates', { x: 0.6, y: 0.4, w: 11, h: 0.6, fontSize: 24, bold: true, color: '14213D' });
-    emptySlide.addText('No tasks tagged with a PPT-visible workstream for this week.', {
-      x: 0.6,
-      y: 1.3,
-      w: 11,
-      h: 0.6,
-      fontSize: 14,
-      color: '4A5578',
-    });
-  } else {
-    for (let i = 0; i < grouped.length; i += 2) {
-      const slide = pptx.addSlide();
-      slide.addText(`Workstream Updates (${ctx.weekStartISO} – ${ctx.weekEndISO})`, {
-        x: 0.6,
-        y: 0.35,
-        w: 12,
-        h: 0.5,
-        fontSize: 22,
-        bold: true,
-        color: '14213D',
-      });
-
-      const pair = grouped.slice(i, i + 2);
-      pair.forEach((g, colIdx) => {
-        const xPos = colIdx === 0 ? 0.6 : 6.8;
-        slide.addText(g.name, {
-          x: xPos,
-          y: 1.05,
-          w: 5.8,
-          h: 0.4,
-          fontSize: 16,
-          bold: true,
-          color: '1F7A6C',
-        });
-
-        const lines: string[] = [];
-        if (g.inProgress.length > 0) {
-          lines.push('In Progress:');
-          g.inProgress.forEach((t) =>
-            lines.push(`• ${formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} - ${t.percent_complete}%`)
-          );
-        }
-        if (g.completed.length > 0) {
-          if (lines.length > 0) lines.push('');
-          lines.push('Completed:');
-          g.completed.forEach((t) =>
-            lines.push(`• ${formatPptHeadline(t.deliverable_title, 'Completed', t.ppt_title)}`)
-          );
-        }
-
-        slide.addText(lines.join('\n'), {
-          x: xPos,
-          y: 1.55,
-          w: 5.8,
-          h: 5.2,
-          fontSize: 12,
-          color: '14213D',
-          valign: 'top',
+  const buildWorkstreamRichText = (g: (typeof grouped)[number]) => {
+    const runs: any[] = [
+      { text: `${g.name}\n`, options: { bold: true, fontSize: 14, color: TEAL, breakLine: true } },
+    ];
+    if (g.inProgress.length > 0) {
+      runs.push({ text: 'InProgress\n', options: { bold: true, fontSize: 11.5, color: VIOLET } });
+      g.inProgress.forEach((t) => {
+        runs.push({
+          text: `• ${formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} - ${t.percent_complete}%\n`,
+          options: { fontSize: 11, color: CHARCOAL },
         });
       });
     }
+    if (g.blocked.length > 0) {
+      runs.push({ text: 'Blocked\n', options: { bold: true, fontSize: 11.5, color: 'B8433C' } });
+      g.blocked.forEach((t) => {
+        runs.push({
+          text: `• ${formatPptHeadline(t.deliverable_title, t.status, t.ppt_title)} - ${t.percent_complete}%\n`,
+          options: { fontSize: 11, color: CHARCOAL },
+        });
+      });
+    }
+    if (g.completed.length > 0) {
+      runs.push({ text: 'Completed\n', options: { bold: true, fontSize: 11.5, color: '16A34A' } });
+      g.completed.forEach((t) => {
+        runs.push({
+          text: `• ${formatPptHeadline(t.deliverable_title, 'Completed', t.ppt_title)}\n`,
+          options: { fontSize: 11, color: CHARCOAL },
+        });
+      });
+    }
+    runs.push({ text: '\n', options: { fontSize: 6 } });
+    return runs;
+  };
+
+  // ---- Slide 2: Main Weekly Update Slide (matching TGS Weekly Updates.pptx slide 2) ----
+  const slide2 = pptx.addSlide();
+  slide2.background = { color: 'FFFFFF' };
+
+  // Top dark plum banner
+  slide2.addShape(pptx.ShapeType.rect, { x: 0.27, y: 0.22, w: 12.79, h: 0.65, fill: { color: DARK_PLUM } });
+  slide2.addText(weekBanner, {
+    x: 0.45,
+    y: 0.22,
+    w: 8.5,
+    h: 0.65,
+    fontSize: 20,
+    bold: true,
+    color: 'FFFFFF',
+    valign: 'middle',
+    fontFace: FONT,
+  });
+  slide2.addText('TGS Weekly Updates', {
+    x: 9.2,
+    y: 0.22,
+    w: 3.6,
+    h: 0.65,
+    fontSize: 12,
+    color: '74CEE2',
+    align: 'right',
+    valign: 'middle',
+    fontFace: FONT,
+  });
+
+  // Left column: Work Status
+  slide2.addText('Work Status', {
+    x: 0.45,
+    y: 1.0,
+    w: 6.0,
+    h: 0.35,
+    fontSize: 15,
+    bold: true,
+    color: DARK_PLUM,
+    fontFace: FONT,
+  });
+  slide2.addShape(pptx.ShapeType.line, {
+    x: 0.45,
+    y: 1.36,
+    w: 6.0,
+    h: 0,
+    line: { color: TEAL, width: 1.5 },
+  });
+
+  const leftGroups = grouped.slice(0, Math.ceil(grouped.length / 2));
+  const rightGroups = grouped.slice(Math.ceil(grouped.length / 2));
+
+  const leftRuns = leftGroups.length
+    ? leftGroups.flatMap(buildWorkstreamRichText)
+    : [{ text: 'No workstream updates logged for this week.', options: { fontSize: 11.5, color: MUTED } }];
+
+  slide2.addText(leftRuns, {
+    x: 0.45,
+    y: 1.45,
+    w: 6.0,
+    h: 5.45,
+    valign: 'top',
+    fontFace: FONT,
+  });
+
+  // Right column top: remaining workstreams
+  let rightCursorY = 1.05;
+  if (rightGroups.length > 0) {
+    const rightRuns = rightGroups.flatMap(buildWorkstreamRichText);
+    const rightHeight = Math.min(3.15, Math.max(1.5, rightGroups.length * 1.45));
+    slide2.addText(rightRuns, {
+      x: 6.75,
+      y: rightCursorY,
+      w: 6.1,
+      h: rightHeight,
+      valign: 'top',
+      fontFace: FONT,
+    });
+    rightCursorY += rightHeight + 0.12;
   }
 
-  // Final Slide: Weekly Health & Resource Utilization
-  const healthSlide = pptx.addSlide();
-  healthSlide.addText('Weekly Health & Resource Utilization', {
-    x: 0.6,
-    y: 0.35,
-    w: 12,
-    h: 0.5,
-    fontSize: 22,
+  // Right column: Overall Status box
+  slide2.addShape(pptx.ShapeType.rect, {
+    x: 6.75,
+    y: rightCursorY,
+    w: 6.1,
+    h: 1.3,
+    fill: { color: LIGHT_BG },
+    line: { color: BORDER, width: 1 },
+  });
+  slide2.addShape(pptx.ShapeType.ellipse, {
+    x: 6.95,
+    y: rightCursorY + 0.14,
+    w: 0.18,
+    h: 0.18,
+    fill: { color: statusColor },
+  });
+  slide2.addText('Overall Status', {
+    x: 7.2,
+    y: rightCursorY + 0.08,
+    w: 4.5,
+    h: 0.3,
+    fontSize: 13,
     bold: true,
-    color: '14213D',
+    color: DARK_PLUM,
+    fontFace: FONT,
+  });
+  const statusNarrative =
+    ctx.metrics.additional_comments?.trim() ||
+    `Overall status is "${ctx.metrics.overall_status}" — all planned activities are progressing as expected.`;
+  slide2.addText(statusNarrative, {
+    x: 6.95,
+    y: rightCursorY + 0.42,
+    w: 5.7,
+    h: 0.8,
+    fontSize: 11,
+    color: CHARCOAL,
+    valign: 'top',
+    fontFace: FONT,
+  });
+  rightCursorY += 1.45;
+
+  // Right column: Dependency / Risk / Blockers box
+  slide2.addShape(pptx.ShapeType.rect, {
+    x: 6.75,
+    y: rightCursorY,
+    w: 6.1,
+    h: Math.max(1.0, 6.85 - rightCursorY),
+    fill: { color: LIGHT_BG },
+    line: { color: BORDER, width: 1 },
+  });
+  slide2.addText('Dependency / Risk / Blockers', {
+    x: 6.95,
+    y: rightCursorY + 0.1,
+    w: 5.7,
+    h: 0.3,
+    fontSize: 13,
+    bold: true,
+    color: DARK_PLUM,
+    fontFace: FONT,
+  });
+  slide2.addText(ctx.metrics.offshore_challenges || 'NA', {
+    x: 6.95,
+    y: rightCursorY + 0.44,
+    w: 5.7,
+    h: 0.8,
+    fontSize: 11,
+    color: CHARCOAL,
+    valign: 'top',
+    fontFace: FONT,
+  });
+
+  // Footer: Active Resources
+  slide2.addText(`Resources: ${resourceListText}`, {
+    x: 0.45,
+    y: 7.05,
+    w: 12.4,
+    h: 0.3,
+    fontSize: 10.5,
+    color: MUTED,
+    align: 'right',
+    fontFace: FONT,
+  });
+
+  // ---- Slide 3: Weekly Health & Resource Utilization ----
+  const healthSlide = pptx.addSlide();
+  healthSlide.background = { color: 'FFFFFF' };
+  healthSlide.addShape(pptx.ShapeType.rect, { x: 0.27, y: 0.22, w: 12.79, h: 0.65, fill: { color: DARK_PLUM } });
+  healthSlide.addText(`Weekly Health & Resource Utilization — ${weekBanner}`, {
+    x: 0.45,
+    y: 0.22,
+    w: 12.2,
+    h: 0.65,
+    fontSize: 18,
+    bold: true,
+    color: 'FFFFFF',
+    valign: 'middle',
+    fontFace: FONT,
   });
 
   const tableRows: any[][] = [
     [
-      { text: 'Resource', options: { bold: true, color: 'FFFFFF', fill: { color: '14213D' } } },
-      { text: 'Hours', options: { bold: true, color: 'FFFFFF', fill: { color: '14213D' } } },
-      { text: 'Utilization', options: { bold: true, color: 'FFFFFF', fill: { color: '14213D' } } },
+      { text: 'Resource', options: { bold: true, color: 'FFFFFF', fill: { color: DARK_PLUM } } },
+      { text: 'Deliverables', options: { bold: true, color: 'FFFFFF', fill: { color: DARK_PLUM } } },
+      { text: 'Hours', options: { bold: true, color: 'FFFFFF', fill: { color: DARK_PLUM } } },
+      { text: 'Utilization', options: { bold: true, color: 'FFFFFF', fill: { color: DARK_PLUM } } },
     ],
   ];
-  ctx.profiles.forEach((p) => {
-    const hrs = ctx.tasks.filter((t) => t.owner_id === p.id).reduce((s, t) => s + Number(t.hours), 0);
+  includedProfiles.forEach((p) => {
+    const owned = ctx.tasks.filter((t) => t.owner_id === p.id);
+    const hrs = owned.reduce((s, t) => s + Number(t.hours || 0), 0);
+    const ids = Array.from(new Set(owned.map((t) => t.deliverable_id).filter(Boolean))).join(', ') || 'NA';
     const util = ((hrs / 40) * 100).toFixed(0);
-    tableRows.push([p.name, `${hrs}`, `${util}%`]);
+    tableRows.push([p.name, ids, `${hrs}`, `${util}%`]);
   });
   healthSlide.addTable(tableRows, {
-    x: 0.6,
-    y: 1.05,
-    w: 6.2,
-    fontSize: 12,
-    border: { type: 'solid', color: 'E3E6F0', pt: 1 },
+    x: 0.45,
+    y: 1.1,
+    w: 7.5,
+    fontSize: 11,
+    fontFace: FONT,
+    border: { type: 'solid', color: BORDER, pt: 1 },
   });
 
+  healthSlide.addShape(pptx.ShapeType.rect, {
+    x: 8.2,
+    y: 1.1,
+    w: 4.85,
+    h: 3.8,
+    fill: { color: LIGHT_BG },
+    line: { color: BORDER, width: 1 },
+  });
   const kpiText = [
+    `Avg Utilization: ${avgUtil}% (${totalHours}h total)`,
     `Client Deliverables: ${ctx.metrics.client_deliverables}`,
     `Client Errors: ${ctx.metrics.client_errors}  |  Internal Errors: ${ctx.metrics.internal_errors}`,
     `Escalations: ${ctx.metrics.escalations}`,
     `Client MoMs: ${ctx.metrics.client_moms} (Missed: ${ctx.metrics.client_moms_missed})`,
     `Onsite MoMs: ${ctx.metrics.onsite_moms} (Missed: ${ctx.metrics.onsite_moms_missed})`,
     `Meetings — Client: ${ctx.metrics.client_meetings}  |  Onsite-Offshore: ${ctx.metrics.onsite_offshore_meetings}`,
-  ].join('\n');
+  ].join('\n\n');
 
   healthSlide.addText(kpiText, {
-    x: 7.2,
-    y: 1.05,
-    w: 5.5,
-    h: 4.0,
-    fontSize: 13,
-    color: '14213D',
+    x: 8.4,
+    y: 1.25,
+    w: 4.45,
+    h: 3.5,
+    fontSize: 11.5,
+    color: CHARCOAL,
     valign: 'top',
+    fontFace: FONT,
   });
 
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const [ey, em, ed] = ctx.weekEndISO.split('-').map(Number);
+  const dd = String(ed || 1).padStart(2, '0');
+  const mon = months[(em || 12) - 1];
   const blob = (await pptx.write({ outputType: 'blob' })) as Blob;
-  downloadBlob(blob, `TGS_Weekly_Updates_${ctx.weekStartISO}_to_${ctx.weekEndISO}.pptx`);
+  downloadBlob(blob, `TGS_Weekly_Updates_${dd}${mon}${ey || 2026}.pptx`);
 }
 
 export async function exportLeaveTracker(ctx: ExportContext) {
