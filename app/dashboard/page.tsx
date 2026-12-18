@@ -128,6 +128,21 @@ export default function DashboardPage() {
     return [...tasks, ...fallbackTasks];
   }, [tasks, prevWeekTasks, profiles]);
 
+  // ---- PPT-style rollup: matches PPT export 1:1 (show_in_ppt = true + previous-week fallback + headline dedup) ----
+  const { leftGroups, rightGroups } = useMemo(
+    () => groupTasksForPpt(pptEffectiveTasks, workstreams),
+    [pptEffectiveTasks, workstreams]
+  );
+
+  const includedPptProfiles = useMemo(
+    () => profiles.filter((p) => p.is_active !== false || pptEffectiveTasks.some((t) => t.owner_id === p.id)),
+    [profiles, pptEffectiveTasks]
+  );
+  const resourceListText = useMemo(
+    () => includedPptProfiles.map((p) => p.ppt_display_name || p.name).join(', ') || 'Team',
+    [includedPptProfiles]
+  );
+
   async function runExport(kind: 'daily' | 'health' | 'ppt' | 'valueadds' | 'leave') {
     setExporting(kind);
     setExportError('');
@@ -183,21 +198,6 @@ export default function DashboardPage() {
   // ---- Weekly Health Tracker style rollup: hours + utilization per resource ----
   const hoursByOwner: Record<string, number> = {};
   tasks.forEach((t) => { hoursByOwner[t.owner_id] = (hoursByOwner[t.owner_id] ?? 0) + Number(t.hours); });
-
-  // ---- PPT-style rollup: matches PPT export 1:1 (show_in_ppt = true + previous-week fallback + headline dedup) ----
-  const { leftGroups, rightGroups } = useMemo(
-    () => groupTasksForPpt(pptEffectiveTasks, workstreams),
-    [pptEffectiveTasks, workstreams]
-  );
-
-  const includedPptProfiles = useMemo(
-    () => profiles.filter((p) => p.is_active !== false || pptEffectiveTasks.some((t) => t.owner_id === p.id)),
-    [profiles, pptEffectiveTasks]
-  );
-  const resourceListText = useMemo(
-    () => includedPptProfiles.map((p) => p.ppt_display_name || p.name).join(', ') || 'Team',
-    [includedPptProfiles]
-  );
 
   // Distinct deliverable counts for the KPI card (rather than raw daily rows)
   const distinctWeekDeliverables = new Map<string, Task>();
